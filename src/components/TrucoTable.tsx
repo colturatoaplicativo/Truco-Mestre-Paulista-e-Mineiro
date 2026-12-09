@@ -1,0 +1,1259 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Eye,
+  EyeOff,
+  Flame,
+  HelpCircle,
+  History,
+  Lightbulb,
+  Lock,
+  LogOut,
+  MessageSquare,
+  RotateCcw,
+  Share2,
+  ShieldAlert,
+  Smile,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  MatchState,
+  PlayerSettings,
+  SecretSignalType,
+  TableThemeId,
+} from '../types/truco.ts';
+import {
+  canSeatCallTruco,
+  getNextTrucoValue,
+  getPartnerSeat,
+  getTrucoCallLabel,
+} from '../engine/trucoRules.ts';
+import { getSmartHint } from '../engine/trucoAI.ts';
+import { ANIMATED_REACTIONS, AVATAR_OPTIONS } from '../engine/progression.ts';
+import { PlayingCard } from './PlayingCard.tsx';
+import { ScoreBoardTentos } from './ScoreBoardTentos.tsx';
+import { TrucoImpactOverlay } from './TrucoImpactOverlay.tsx';
+import { CreatorBadge, ProBadge } from './CreatorBadge.tsx';
+import { soundEngine } from '../services/soundService.ts';
+
+interface TrucoTableProps {
+  match: MatchState;
+  viewerPlayerId: string;
+  settings: PlayerSettings;
+  unlockedReactions: string[];
+  isProViewer?: boolean;
+  onOpenProModal?: () => void;
+  onToggleMute: () => void;
+  onOpenRules: () => void;
+  onPlayCard: (seatIndex: number, cardId: string, faceDown: boolean) => void;
+  onCallTruco: (seatIndex: number) => void;
+  onRespondTruco: (seatIndex: number, decision: 'accept' | 'fold' | 'raise') => void;
+  onDecideMaoEspecial: (seatIndex: number, decision: 'play' | 'fold') => void;
+  onRevealPassAndPlay: () => void;
+  onSendQuickPhrase: (seatIndex: number, text: string) => void;
+  onSendSecretSignal: (seatIndex: number, signal: SecretSignalType) => void;
+  onSendReaction: (seatIndex: number, reaction: { id: string; emoji: string; label: string }) => void;
+  onRematch: () => void;
+  onExitMatch: () => void;
+  tournamentStageLabel?: string;
+  onAdvanceTournament?: () => void;
+}
+
+const TABLE_BACKGROUNDS: Record<TableThemeId, string> = {
+  verde_classico: '/src/assets/images/table_felt_classic_1796813580264.jpg',
+  madeira_boteco: '/src/assets/images/table_wood_boteco_1796813580559.jpg',
+  grafite_neon: '/src/assets/images/table_graphite_neon_1796813579503.jpg',
+  veludo_royal_pro: '/src/assets/images/table_pro_royal_1796815933551.jpg',
+  obsidiana_vip_pro: '/src/assets/images/table_pro_obsidian_1796815933179.jpg',
+  mesa_criador: '/src/assets/images/table_creator_gold_1796814937258.jpg',
+};
+
+const QUICK_PHRASES = [
+  'Desce o Zap!',
+  'Aqui é coragem!',
+  'Corre que dá tempo!',
+  'Blefe feio esse aí!',
+  'Boa, parceiro!',
+  'Essa já é nossa!',
+];
+
+const PRO_QUICK_PHRASES = [
+  '⚡ Respeita o Jogador PRO!',
+  '🏆 Carta pesada na mesa!',
+  '🔥 Truco no estilo VIP!',
+];
+
+const SECRET_SIGNALS: { id: SecretSignalType; label: string; short: string }[] = [
+  { id: 'zap', label: 'Tenho Zap (♣)', short: '♣ Zap' },
+  { id: 'copas', label: 'Tenho 7 de Copas', short: '♥ Copas' },
+  { id: 'espadilha', label: 'Tenho Espadilha', short: '♠ Espada' },
+  { id: 'ouros', label: 'Tenho 7 de Ouros', short: '♦ Ouros' },
+  { id: 'alta', label: 'Carta Alta (3/2)', short: '▲ Alta' },
+  { id: 'fraca', label: 'Mão Fraca', short: '▼ Fraca' },
+];
+
+function getAvatarEmoji(avatarId: string): string {
+  return AVATAR_OPTIONS.find((a) => a.id === avatarId)?.symbol || '♣️';
+}
+
+export const TrucoTable: React.FC<TrucoTableProps> = ({
+  match,
+  viewerPlayerId,
+  settings,
+  unlockedReactions,
+  isProViewer = false,
+  onOpenProModal,
+  onToggleMute,
+  onOpenRules,
+  onPlayCard,
+  onCallTruco,
+  onRespondTruco,
+  onDecideMaoEspecial,
+  onRevealPassAndPlay,
+  onSendQuickPhrase,
+  onSendSecretSignal,
+  onSendReaction,
+  onRematch,
+  onExitMatch,
+  tournamentStageLabel,
+  onAdvanceTournament,
+}) => {
+  const [coverNextCard, setCoverNextCard] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showPhrases, setShowPhrases] = useState(false);
+  const [showSignals, setShowSignals] = useState(false);
+  const [showReactions, setShowReactions] = useState(false);
+  const [showHintBox, setShowHintBox] = useState(false);
+  const [phraseCooldownUntil, setPhraseCooldownUntil] = useState(0);
+  const [cooldownLeft, setCooldownLeft] = useState(0);
+  const [activeImpact, setActiveImpact] = useState(match.lastImpact);
+  const [shakeActive, setShakeActive] = useState(false);
+  const [turnSecondsLeft, setTurnSecondsLeft] = useState<number | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState('');
+  const [rxTick, setRxTick] = useState(0);
+
+  // Determine active bottom seat
+  const bottomSeatIndex = useMemo(() => {
+    if (match.mode === 'pass_and_play') {
+      if (match.passAndPlayRevealSeat !== null) return match.passAndPlayRevealSeat;
+      if (match.phase === 'truco_pending' && match.pendingTruco) {
+        const resp = match.seats.find((s) => s.team === match.pendingTruco!.respondingTeam);
+        return resp ? resp.seatIndex : 0;
+      }
+      if (match.phase === 'mao_especial_decision' && match.maoEspecialTeam !== null) {
+        const pending = match.seats.find(
+          (s) => s.team === match.maoEspecialTeam && match.maoEspecialDecisions[s.seatIndex] === null
+        );
+        return pending ? pending.seatIndex : 0;
+      }
+      return match.turnSeat;
+    }
+    const found = match.seats.findIndex((s) => s.playerId === viewerPlayerId);
+    return found >= 0 ? found : 0;
+  }, [match, viewerPlayerId]);
+
+  const bottomSeat = match.seats[bottomSeatIndex];
+  const myTeam = bottomSeat?.team ?? 0;
+
+  // Reset cover card when trick changes back to 0 or turn changes
+  useEffect(() => {
+    if (match.currentTrickIndex === 0 || match.isMaoDeFerro) {
+      setCoverNextCard(false);
+    }
+  }, [match.currentTrickIndex, match.handNumber, match.isMaoDeFerro]);
+
+  // Handle Truco Impact Animation (2.5 seconds)
+  useEffect(() => {
+    if (!match.lastImpact) return;
+    setActiveImpact(match.lastImpact);
+    if (!settings.batterySaver) {
+      setShakeActive(true);
+    }
+    const useProImpact = Boolean(
+      match.lastImpact.isProEffect && settings.proImpactEffects !== false
+    );
+    soundEngine.playTrucoSlam(match.lastImpact.label, useProImpact);
+    const shakeT = window.setTimeout(() => setShakeActive(false), 550);
+    const clearT = window.setTimeout(() => setActiveImpact(null), 2500);
+    return () => {
+      clearTimeout(shakeT);
+      clearTimeout(clearT);
+    };
+  }, [match.lastImpact?.id, settings.batterySaver, settings.proImpactEffects]);
+
+  // Special banner sound
+  useEffect(() => {
+    if (!match.lastBanner) return;
+    if (match.lastBanner.type === 'zap_na_cara') {
+      soundEngine.playZapNaCara();
+    } else if (match.lastBanner.type === 'blefe_aprovado') {
+      soundEngine.playBlefeAprovado();
+    }
+  }, [match.lastBanner?.id]);
+
+  // Victory sound
+  useEffect(() => {
+    if (match.phase === 'match_over' && match.winnerTeam === myTeam) {
+      soundEngine.playVictory();
+    }
+  }, [match.phase, match.winnerTeam, myTeam]);
+
+  // Phrase cooldown ticker
+  useEffect(() => {
+    if (phraseCooldownUntil <= Date.now()) {
+      setCooldownLeft(0);
+      return;
+    }
+    const id = window.setInterval(() => {
+      const rem = Math.ceil((phraseCooldownUntil - Date.now()) / 1000);
+      if (rem <= 0) {
+        setCooldownLeft(0);
+        clearInterval(id);
+      } else {
+        setCooldownLeft(rem);
+      }
+    }, 250);
+    return () => clearInterval(id);
+  }, [phraseCooldownUntil]);
+
+  // Online Turn Timer
+  useEffect(() => {
+    if (
+      (match.mode !== 'online_matchmaking' &&
+        match.mode !== 'online_room' &&
+        match.mode !== 'online_tournament') ||
+      !match.turnDeadlineAt
+    ) {
+      setTurnSecondsLeft(null);
+      return;
+    }
+    const update = () => {
+      const rem = Math.max(0, Math.ceil((match.turnDeadlineAt! - Date.now()) / 1000));
+      setTurnSecondsLeft(rem);
+    };
+    update();
+    const id = window.setInterval(update, 500);
+    return () => clearInterval(id);
+  }, [match.turnDeadlineAt, match.mode]);
+
+  // Animated Reactions auto-expiry ticker
+  useEffect(() => {
+    const reactions = match.reactions || [];
+    if (reactions.length === 0) return;
+    const latest = reactions[reactions.length - 1];
+    if (Date.now() - latest.timestamp < 1500) {
+      soundEngine.playReactionPop();
+    }
+    const id = window.setInterval(() => setRxTick((n) => n + 1), 600);
+    const stop = window.setTimeout(() => clearInterval(id), 3200);
+    return () => {
+      clearInterval(id);
+      clearTimeout(stop);
+    };
+  }, [match.reactions?.length]);
+
+  const totalSeats = match.seats.length;
+  const topSeat = match.seats[(bottomSeatIndex + (totalSeats === 2 ? 1 : 2)) % totalSeats];
+  const leftSeat = totalSeats === 4 ? match.seats[(bottomSeatIndex + 1) % 4] : null;
+  const rightSeat = totalSeats === 4 ? match.seats[(bottomSeatIndex + 3) % 4] : null;
+
+  const isMyTurnToPlay = match.phase === 'playing' && match.turnSeat === bottomSeatIndex;
+  const canCover = isMyTurnToPlay && match.currentTrickIndex >= 1 && !match.isMaoDeFerro;
+  const canTruco = canSeatCallTruco(match, bottomSeatIndex);
+  const nextTrucoVal = getNextTrucoValue(match.handStake, match.rules.modality);
+
+  const isRespondingTruco =
+    match.phase === 'truco_pending' && match.pendingTruco?.respondingTeam === myTeam;
+  const raiseValFromPending = match.pendingTruco
+    ? getNextTrucoValue(match.pendingTruco.proposedStake, match.rules.modality)
+    : null;
+
+  const isMaoEspecialForMe =
+    match.phase === 'mao_especial_decision' &&
+    match.maoEspecialTeam === myTeam &&
+    match.maoEspecialDecisions[bottomSeatIndex] === null;
+
+  const partnerSeatIndex = getPartnerSeat(bottomSeatIndex, match.rules.format);
+  const partnerSeat = partnerSeatIndex !== null ? match.seats[partnerSeatIndex] : null;
+
+  const smartHint = useMemo(() => {
+    if (!settings.smartHintEnabled || !isMyTurnToPlay) return null;
+    return getSmartHint(match, bottomSeatIndex);
+  }, [settings.smartHintEnabled, isMyTurnToPlay, match, bottomSeatIndex]);
+
+  const lastCardAlert =
+    bottomSeat?.hand.length === 1 && match.phase === 'playing'
+      ? 'Última Carta!'
+      : match.scores[0] >= 10 || match.scores[1] >= 10
+      ? 'Mão Decisiva!'
+      : null;
+
+  const getSeatLatestBubble = (seatIdx: number) => {
+    const now = Date.now();
+    return [...match.bubbles]
+      .reverse()
+      .find((b) => b.seatIndex === seatIdx && now - b.timestamp < 5500);
+  };
+
+  const getSeatActiveReaction = (seatIdx: number) => {
+    void rxTick;
+    const now = Date.now();
+    const rx = [...(match.reactions || [])]
+      .reverse()
+      .find((r) => r.seatIndex === seatIdx && now - r.timestamp < 2600);
+    if (!rx) return null;
+    const def = ANIMATED_REACTIONS.find((a) => a.id === rx.reactionId);
+    const animCls =
+      def?.animStyle === 'pulse'
+        ? 'animate-rx-pulse'
+        : def?.animStyle === 'spin'
+        ? 'animate-rx-spin'
+        : def?.animStyle === 'shake'
+        ? 'animate-rx-shake'
+        : 'animate-rx-bounce';
+    return { ...rx, animCls };
+  };
+
+  const handleSendPhrase = (text: string) => {
+    if (Date.now() < phraseCooldownUntil) return;
+    setPhraseCooldownUntil(Date.now() + 3000);
+    setCooldownLeft(3);
+    setShowPhrases(false);
+    onSendQuickPhrase(bottomSeatIndex, text);
+  };
+
+  const handleSendSignal = (sig: SecretSignalType) => {
+    soundEngine.playSignalChime();
+    setShowSignals(false);
+    onSendSecretSignal(bottomSeatIndex, sig);
+  };
+
+  const isViewerCreator = Boolean(bottomSeat?.isCreator);
+  const isViewerPro = Boolean(isProViewer || bottomSeat?.isPro);
+
+  const buildShareText = () => {
+    const won = match.winnerTeam === myTeam;
+    const mod = match.rules.modality === 'paulista' ? 'Truco Paulista' : 'Truco Mineiro';
+    const shutout = match.isShutout ? ' 🧹 LAVADA 12x0!' : '';
+    const emoji = won ? '🏆 Vitória' : '🃏 Derrota';
+    const creatorSig = isViewerCreator ? '\n👑 Mesa criada pelo autor do Truco Mestre' : '';
+    return `${emoji} no Truco Mestre! (${mod} ${match.rules.format})\nPlacar: Nós ${match.scores[0]} x ${match.scores[1]} Eles${shutout}${creatorSig}\nVenha jogar comigo: ${window.location.origin}`;
+  };
+
+  const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(buildShareText())}`;
+
+  const handleNativeShare = async () => {
+    const text = buildShareText();
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Truco Mestre', text });
+        return;
+      } catch {
+        // Fallback to copy
+      }
+    }
+    await navigator.clipboard?.writeText(text);
+    setCopyFeedback('Resumo copiado!');
+    setTimeout(() => setCopyFeedback(''), 2000);
+  };
+
+  const tableImg = TABLE_BACKGROUNDS[settings.tableTheme] || TABLE_BACKGROUNDS.verde_classico;
+
+  return (
+    <div
+      className={`relative w-full h-[100dvh] overflow-hidden flex flex-col justify-between select-none bg-[#121417] ${
+        shakeActive ? 'animate-truco-shake' : ''
+      }`}
+    >
+      {/* Background Table Texture */}
+      <img
+        src={tableImg}
+        alt="Mesa de Truco"
+        referrerPolicy="no-referrer"
+        className="absolute inset-0 w-full h-full object-cover opacity-85 pointer-events-none"
+      />
+      <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/25 to-black/85 pointer-events-none" />
+
+      {/* Top HUD */}
+      <header className="relative z-20 pt-safe px-3 pb-1 max-w-2xl w-full mx-auto flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onExitMatch}
+            className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl bg-black/50 border border-white/10 text-stone-200 hover:bg-black/70 flex items-center gap-1.5 text-xs font-semibold"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sair</span>
+          </button>
+
+          <div className="text-center min-w-0">
+            <div className="text-xs font-semibold text-stone-200 truncate">
+              {tournamentStageLabel ||
+                (match.mode === 'pass_and_play'
+                  ? 'Passa e Joga'
+                  : match.mode === 'online_tournament'
+                  ? 'Torneio Online'
+                  : match.mode === 'online_room' || match.mode === 'online_matchmaking'
+                  ? 'Mesa Online'
+                  : 'Contra Robôs')}
+            </div>
+            {turnSecondsLeft !== null && match.phase !== 'match_over' && (
+              <div className="font-mono-tab text-[11px] text-amber-300">
+                Tempo: {turnSecondsLeft}s
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowHistory(true)}
+              aria-label="Histórico de mãos"
+              className="min-h-[44px] min-w-[44px] rounded-xl bg-black/50 border border-white/10 text-stone-200 flex items-center justify-center"
+            >
+              <History className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onOpenRules}
+              aria-label="Regras do Truco"
+              className="min-h-[44px] min-w-[44px] rounded-xl bg-black/50 border border-white/10 text-stone-200 flex items-center justify-center"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onToggleMute}
+              aria-label={settings.muted ? 'Ativar som' : 'Silenciar'}
+              className="min-h-[44px] min-w-[44px] rounded-xl bg-black/50 border border-white/10 text-stone-200 flex items-center justify-center"
+            >
+              {settings.muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        <ScoreBoardTentos
+          scores={match.scores}
+          modality={match.rules.modality}
+          handStake={match.handStake}
+          team0Label={match.mode === 'pass_and_play' ? 'Equipe A' : 'Nós'}
+          team1Label={match.mode === 'pass_and_play' ? 'Equipe B' : 'Eles'}
+          isMaoDeFerro={match.isMaoDeFerro}
+        />
+      </header>
+
+      {/* Center Play Area */}
+      <main className="relative z-10 flex-1 max-w-2xl w-full mx-auto px-3 flex flex-col justify-between py-1 min-h-0">
+        {/* Top Seat */}
+        {topSeat && (
+          <div className="flex flex-col items-center relative">
+            <div
+              className={`flex items-center gap-2 px-3 py-1 rounded-xl border ${
+                match.turnSeat === topSeat.seatIndex && match.phase === 'playing'
+                  ? 'bg-emerald-950/85 border-emerald-400'
+                  : 'bg-black/55 border-white/10'
+              }`}
+            >
+              <span className="text-base">{getAvatarEmoji(topSeat.avatarId)}</span>
+              <span className="text-xs font-semibold text-stone-100 max-w-[120px] truncate">
+                {topSeat.name}
+              </span>
+              {topSeat.isCreator && <CreatorBadge compact />}
+              {!topSeat.isCreator && topSeat.isPro && <ProBadge compact />}
+              <span className="font-mono-tab text-[11px] text-stone-400">
+                {topSeat.cardsCount}🃏
+              </span>
+            </div>
+            {getSeatLatestBubble(topSeat.seatIndex) && (
+              <div className="mt-1 px-2.5 py-1 rounded-xl bg-amber-400 text-stone-950 text-xs font-bold shadow-lg max-w-[240px] text-center">
+                {getSeatLatestBubble(topSeat.seatIndex)!.text}
+              </div>
+            )}
+            {getSeatActiveReaction(topSeat.seatIndex) && (
+              <div
+                key={getSeatActiveReaction(topSeat.seatIndex)!.id}
+                className={`mt-1 px-2.5 py-1 rounded-xl bg-black/75 border border-amber-400/50 flex items-center gap-1 shadow-xl ${getSeatActiveReaction(topSeat.seatIndex)!.animCls}`}
+              >
+                <span className="text-xl">{getSeatActiveReaction(topSeat.seatIndex)!.emoji}</span>
+                <span className="text-[11px] font-bold text-amber-300">
+                  {getSeatActiveReaction(topSeat.seatIndex)!.label}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Middle Row: Left Seat + Trick Arena + Right Seat */}
+        <div className="flex items-center justify-between gap-2 my-auto">
+          {/* Left Seat (2v2) */}
+          {leftSeat ? (
+            <div className="w-16 sm:w-24 flex flex-col items-center gap-1">
+              <div
+                className={`px-2 py-1 rounded-xl border text-center w-full ${
+                  match.turnSeat === leftSeat.seatIndex && match.phase === 'playing'
+                    ? 'bg-emerald-950/85 border-emerald-400'
+                    : 'bg-black/55 border-white/10'
+                }`}
+              >
+                <div className="text-sm">{getAvatarEmoji(leftSeat.avatarId)}</div>
+                <div className="text-[11px] font-semibold truncate text-stone-100">
+                  {leftSeat.name}
+                </div>
+                {leftSeat.isCreator && (
+                  <div className="my-0.5 flex justify-center">
+                    <CreatorBadge compact />
+                  </div>
+                )}
+                {!leftSeat.isCreator && leftSeat.isPro && (
+                  <div className="my-0.5 flex justify-center">
+                    <ProBadge compact />
+                  </div>
+                )}
+                <div className="font-mono-tab text-[10px] text-stone-400">
+                  {leftSeat.cardsCount} cartas
+                </div>
+              </div>
+              {getSeatLatestBubble(leftSeat.seatIndex) && (
+                <div className="px-2 py-1 rounded-lg bg-stone-100 text-stone-950 text-[10px] font-bold text-center shadow">
+                  {getSeatLatestBubble(leftSeat.seatIndex)!.text}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="w-4" />
+          )}
+
+          {/* Center Trick Zone & Vira */}
+          <div className="flex-1 flex flex-col items-center justify-center gap-2">
+            {/* Special Banner (Zap na Cara, Blefe Aprovado, Cangada, etc.) */}
+            {match.lastBanner && (
+              <div
+                className={`px-3.5 py-1.5 rounded-xl border text-center shadow-lg ${
+                  match.lastBanner.type === 'zap_na_cara'
+                    ? 'bg-emerald-900/90 border-emerald-400 text-emerald-100'
+                    : match.lastBanner.type === 'blefe_aprovado'
+                    ? 'bg-amber-500/95 border-amber-200 text-stone-950'
+                    : match.lastBanner.type === 'sinal_descoberto'
+                    ? 'bg-rose-900/90 border-rose-400 text-rose-100'
+                    : 'bg-stone-900/90 border-amber-400/50 text-amber-200'
+                }`}
+              >
+                <div className="font-display text-sm font-extrabold tracking-tight">
+                  {match.lastBanner.title}
+                </div>
+                <div className="text-[11px] opacity-90">{match.lastBanner.subtitle}</div>
+              </div>
+            )}
+
+            {/* Trick indicators + Vira */}
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1.5 bg-black/50 px-2.5 py-1 rounded-xl border border-white/10">
+                {[0, 1, 2].map((idx) => {
+                  const res = match.trickWinners[idx];
+                  const cls =
+                    res === undefined
+                      ? idx === match.currentTrickIndex
+                        ? 'bg-amber-400 text-stone-950'
+                        : 'bg-white/10 text-stone-400'
+                      : res === 'tie'
+                      ? 'bg-amber-600 text-white'
+                      : res === myTeam
+                      ? 'bg-emerald-500 text-stone-950'
+                      : 'bg-rose-500 text-white';
+                  return (
+                    <span
+                      key={idx}
+                      className={`w-6 h-6 rounded-lg font-mono-tab text-[11px] font-bold flex items-center justify-center ${cls}`}
+                    >
+                      {res === 'tie' ? '=' : `${idx + 1}ª`}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {match.rules.modality === 'paulista' && match.vira && (
+                <div className="flex items-center gap-1.5 bg-black/55 px-2 py-1 rounded-xl border border-amber-400/30">
+                  <span className="text-[10px] font-semibold text-amber-300">Vira</span>
+                  <PlayingCard
+                    card={match.vira}
+                    size="sm"
+                    modality={match.rules.modality}
+                    vira={match.vira}
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Played Cards on Table */}
+            <div className="min-h-[104px] sm:min-h-[120px] flex items-center justify-center gap-2 sm:gap-3 flex-wrap">
+              {match.trickCards.length === 0 ? (
+                <div className="text-xs text-stone-300/70 bg-black/30 px-3 py-1.5 rounded-xl border border-white/5">
+                  {match.phase === 'hand_over'
+                    ? 'Preparando próxima mão...'
+                    : `Vez de ${match.seats[match.turnSeat]?.name}`}
+                </div>
+              ) : (
+                match.trickCards.map((play) => (
+                  <div
+                    key={`${play.seatIndex}_${play.card.id}`}
+                    className="flex flex-col items-center gap-1 animate-card-in"
+                  >
+                    <PlayingCard
+                      card={play.card}
+                      faceDown={play.faceDown}
+                      modality={match.rules.modality}
+                      vira={match.vira}
+                      cardBack={settings.cardBack}
+                      size="md"
+                    />
+                    <span className="text-[10px] font-medium text-stone-200 bg-black/60 px-1.5 py-0.5 rounded max-w-[74px] truncate">
+                      {match.seats[play.seatIndex].name}
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Right Seat (2v2) */}
+          {rightSeat ? (
+            <div className="w-16 sm:w-24 flex flex-col items-center gap-1">
+              <div
+                className={`px-2 py-1 rounded-xl border text-center w-full ${
+                  match.turnSeat === rightSeat.seatIndex && match.phase === 'playing'
+                    ? 'bg-emerald-950/85 border-emerald-400'
+                    : 'bg-black/55 border-white/10'
+                }`}
+              >
+                <div className="text-sm">{getAvatarEmoji(rightSeat.avatarId)}</div>
+                <div className="text-[11px] font-semibold truncate text-stone-100">
+                  {rightSeat.name}
+                </div>
+                {rightSeat.isCreator && (
+                  <div className="my-0.5 flex justify-center">
+                    <CreatorBadge compact />
+                  </div>
+                )}
+                {!rightSeat.isCreator && rightSeat.isPro && (
+                  <div className="my-0.5 flex justify-center">
+                    <ProBadge compact />
+                  </div>
+                )}
+                <div className="font-mono-tab text-[10px] text-stone-400">
+                  {rightSeat.cardsCount} cartas
+                </div>
+              </div>
+              {getSeatLatestBubble(rightSeat.seatIndex) && (
+                <div className="px-2 py-1 rounded-lg bg-stone-100 text-stone-950 text-[10px] font-bold text-center shadow">
+                  {getSeatLatestBubble(rightSeat.seatIndex)!.text}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="w-4" />
+          )}
+        </div>
+
+        {/* Smart Hint / Alerts / Own Seat Tag / Own Bubble & Reaction */}
+        <div className="flex flex-col items-center gap-1 mb-1">
+          {(bottomSeat?.isCreator || isViewerPro) && (
+            <div className="px-2.5 py-0.5 rounded-lg bg-black/55 border border-amber-400/40 flex items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-stone-100">{bottomSeat?.name}</span>
+              {bottomSeat?.isCreator ? <CreatorBadge compact /> : <ProBadge compact />}
+            </div>
+          )}
+          {getSeatActiveReaction(bottomSeatIndex) && (
+            <div
+              key={getSeatActiveReaction(bottomSeatIndex)!.id}
+              className={`px-3 py-1 rounded-xl bg-black/80 border border-emerald-400/50 flex items-center gap-1.5 shadow-xl ${getSeatActiveReaction(bottomSeatIndex)!.animCls}`}
+            >
+              <span className="text-2xl">{getSeatActiveReaction(bottomSeatIndex)!.emoji}</span>
+              <span className="text-xs font-bold text-emerald-300">
+                {getSeatActiveReaction(bottomSeatIndex)!.label}
+              </span>
+            </div>
+          )}
+          {getSeatLatestBubble(bottomSeatIndex) && (
+            <div className="px-3 py-1 rounded-xl bg-emerald-400 text-stone-950 text-xs font-bold shadow">
+              {getSeatLatestBubble(bottomSeatIndex)!.text}
+            </div>
+          )}
+          {showHintBox && smartHint && (
+            <div className="px-3 py-1.5 rounded-xl bg-amber-950/90 border border-amber-400/60 text-amber-100 text-xs text-center max-w-sm">
+              <strong className="text-amber-300">Dica: </strong>
+              {smartHint.reason}
+              {smartHint.shouldCallTruco && ' · Vale pedir Truco!'}
+            </div>
+          )}
+          {lastCardAlert && (
+            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+              <Flame className="w-3.5 h-3.5" />
+              <span>{lastCardAlert}</span>
+            </div>
+          )}
+        </div>
+      </main>
+
+      {/* Bottom Hand & Ergonomic Controls (respects Left/Right handed!) */}
+      <footer className="relative z-20 pb-safe px-3 pt-1 max-w-2xl w-full mx-auto flex flex-col gap-2">
+        {/* Action Controls Row */}
+        <div
+          className={`flex items-center justify-between gap-2 ${
+            settings.leftHanded ? 'flex-row-reverse' : 'flex-row'
+          }`}
+        >
+          {/* Secondary utility buttons */}
+          <div className="flex items-center gap-1.5">
+            {canCover && (
+              <button
+                type="button"
+                onClick={() => setCoverNextCard((v) => !v)}
+                className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
+                  coverNextCard
+                    ? 'bg-amber-500 text-stone-950 border-amber-300'
+                    : 'bg-black/60 text-stone-200 border-white/15'
+                }`}
+              >
+                {coverNextCard ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                <span>Cobrir</span>
+              </button>
+            )}
+
+            {match.rules.format === '2v2' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSignals((v) => !v);
+                  setShowPhrases(false);
+                }}
+                className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-emerald-300 text-xs font-semibold flex items-center gap-1"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Sinais</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowPhrases((v) => !v);
+                setShowSignals(false);
+                setShowReactions(false);
+              }}
+              className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-stone-200 text-xs font-semibold flex items-center gap-1"
+            >
+              <MessageSquare className="w-4 h-4" />
+              <span>{cooldownLeft > 0 ? `${cooldownLeft}s` : 'Frase'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowReactions((v) => !v);
+                setShowPhrases(false);
+                setShowSignals(false);
+              }}
+              className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-amber-300 text-xs font-semibold flex items-center gap-1"
+            >
+              <Smile className="w-4 h-4" />
+              <span>Reagir</span>
+            </button>
+
+            {settings.smartHintEnabled && isMyTurnToPlay && (
+              <button
+                type="button"
+                onClick={() => setShowHintBox((v) => !v)}
+                aria-label="Dica inteligente"
+                className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center ${
+                  showHintBox
+                    ? 'bg-amber-400 text-stone-950 border-amber-200'
+                    : 'bg-black/60 text-amber-300 border-white/15'
+                }`}
+              >
+                <Lightbulb className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Primary Truco CTA */}
+          <div>
+            {canTruco && nextTrucoVal && (
+              <button
+                type="button"
+                onClick={() => onCallTruco(bottomSeatIndex)}
+                className="min-h-[44px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-stone-950 font-display font-extrabold text-sm tracking-wide shadow-lg shadow-amber-500/25 whitespace-nowrap"
+              >
+                {getTrucoCallLabel(nextTrucoVal, match.rules.modality)}
+              </button>
+            )}
+            {isMyTurnToPlay && !canTruco && (
+              <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-bold whitespace-nowrap">
+                Sua vez!
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Quick Phrases Popover */}
+        {showPhrases && (
+          <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-white/15 space-y-2 shadow-2xl">
+            <div className="grid grid-cols-2 gap-1.5">
+              {QUICK_PHRASES.map((phrase) => (
+                <button
+                  key={phrase}
+                  type="button"
+                  disabled={cooldownLeft > 0}
+                  onClick={() => handleSendPhrase(phrase)}
+                  className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-stone-100 text-left disabled:opacity-40"
+                >
+                  {phrase}
+                </button>
+              ))}
+            </div>
+            <div className="pt-1.5 border-t border-white/10">
+              <div className="text-[10px] font-bold text-amber-300 uppercase tracking-wider mb-1">
+                Frases Exclusivas ⚡ PRO
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {PRO_QUICK_PHRASES.map((phrase) => (
+                  <button
+                    key={phrase}
+                    type="button"
+                    disabled={isViewerPro && cooldownLeft > 0}
+                    onClick={() => {
+                      if (!isViewerPro) {
+                        setShowPhrases(false);
+                        onOpenProModal?.();
+                        return;
+                      }
+                      handleSendPhrase(phrase);
+                    }}
+                    className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-medium text-left flex items-center justify-between gap-2 ${
+                      isViewerPro
+                        ? 'bg-amber-500/15 border-amber-400/35 text-amber-100 hover:bg-amber-500/25 disabled:opacity-40'
+                        : 'bg-black/45 border-white/10 text-stone-400'
+                    }`}
+                  >
+                    <span>{phrase}</span>
+                    {!isViewerPro && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300 shrink-0">
+                        <Lock className="w-3 h-3" />
+                        <span>PRO</span>
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Secret Signals Popover (2v2) */}
+        {showSignals && (
+          <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-emerald-500/35 shadow-2xl">
+            <div className="text-[11px] text-stone-400 mb-2">
+              Sinal secreto para {partnerSeat?.name || 'parceiro'} (abuso pode ser descoberto!)
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {SECRET_SIGNALS.map((sig) => (
+                <button
+                  key={sig.id}
+                  type="button"
+                  onClick={() => handleSendSignal(sig.id)}
+                  className="min-h-[42px] px-2 py-1.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-500/30 text-xs font-semibold text-emerald-200"
+                >
+                  {sig.short}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Animated Table Reactions Popover */}
+        {showReactions && (
+          <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-amber-400/35 shadow-2xl">
+            <div className="text-[11px] text-stone-400 mb-2">
+              Reações animadas na mesa (desbloqueie mais na Loja!)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {ANIMATED_REACTIONS.filter((rx) => unlockedReactions.includes(rx.id)).map((rx) => (
+                <button
+                  key={rx.id}
+                  type="button"
+                  onClick={() => {
+                    onSendReaction(bottomSeatIndex, {
+                      id: rx.id,
+                      emoji: rx.emoji,
+                      label: rx.label,
+                    });
+                    setShowReactions(false);
+                  }}
+                  className="min-h-[42px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs font-bold text-amber-200 flex items-center gap-1.5"
+                >
+                  <span className="text-base">{rx.emoji}</span>
+                  <span>{rx.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Player's Hand */}
+        <div className="flex items-end justify-center gap-2.5 sm:gap-4 pb-1">
+          {bottomSeat?.hand.map((card) => (
+            <PlayingCard
+              key={card.id}
+              card={card}
+              hiddenBlind={match.isMaoDeFerro}
+              modality={match.rules.modality}
+              vira={match.vira}
+              cardBack={settings.cardBack}
+              size="lg"
+              disabled={!isMyTurnToPlay}
+              hinted={showHintBox && smartHint?.recommendedCardId === card.id}
+              onClick={() => {
+                if (!isMyTurnToPlay) return;
+                soundEngine.playCardSnap();
+                onPlayCard(bottomSeatIndex, card.id, coverNextCard);
+                setCoverNextCard(false);
+                setShowHintBox(false);
+              }}
+            />
+          ))}
+        </div>
+      </footer>
+
+      {/* Truco Response Bottom Overlay */}
+      {isRespondingTruco && match.pendingTruco && (
+        <div className="fixed inset-x-0 bottom-0 z-40 p-4 pb-safe bg-gradient-to-t from-black via-black/95 to-transparent">
+          <div className="max-w-md mx-auto rounded-2xl bg-[#181b20] border-2 border-amber-400 p-4 shadow-2xl">
+            <div className="text-center">
+              <div className="font-display text-2xl font-extrabold text-amber-400">
+                {getTrucoCallLabel(match.pendingTruco.proposedStake, match.rules.modality)}
+              </div>
+              <p className="text-xs text-stone-300 mt-1">
+                {match.seats[match.pendingTruco.callerSeat]?.name} está valendo{' '}
+                <strong className="text-white">{match.pendingTruco.proposedStake} tentos</strong>.
+              </p>
+            </div>
+            <div className="mt-4 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playFold();
+                  onRespondTruco(bottomSeatIndex, 'fold');
+                }}
+                className="min-h-[48px] rounded-xl bg-rose-900/70 hover:bg-rose-800 border border-rose-500/40 text-rose-100 font-bold text-xs"
+              >
+                Correr
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playAccept();
+                  onRespondTruco(bottomSeatIndex, 'accept');
+                }}
+                className="min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm"
+              >
+                Aceitar
+              </button>
+              {raiseValFromPending ? (
+                <button
+                  type="button"
+                  onClick={() => onRespondTruco(bottomSeatIndex, 'raise')}
+                  className="min-h-[48px] rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs"
+                >
+                  Pedir {raiseValFromPending}!
+                </button>
+              ) : (
+                <div className="min-h-[48px] rounded-xl bg-white/5 text-stone-500 flex items-center justify-center text-xs">
+                  Máximo
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mão de 11 / Mão de 10 Decision Overlay (2v2 shows partner cards!) */}
+      {isMaoEspecialForMe && (
+        <div className="fixed inset-0 z-40 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-[#181b20] border border-amber-400/60 p-5 shadow-2xl">
+            <div className="flex items-center gap-2 text-amber-400">
+              <ShieldAlert className="w-5 h-5" />
+              <h2 className="font-display text-xl font-extrabold">
+                {match.rules.modality === 'paulista' ? 'Mão de 11!' : 'Mão de 10!'}
+              </h2>
+            </div>
+            <p className="text-xs text-stone-300 mt-1.5">
+              Sua equipe decide: jogar valendo{' '}
+              <strong>{match.rules.modality === 'paulista' ? '3 tentos' : '4 tentos'}</strong> ou
+              correr (adversário ganha {match.rules.modality === 'paulista' ? '1' : '2'}).
+            </p>
+
+            {/* Your cards */}
+            <div className="mt-4">
+              <div className="text-[11px] font-semibold text-stone-400 mb-1.5">Suas cartas</div>
+              <div className="flex items-center justify-center gap-2">
+                {bottomSeat?.hand.map((c) => (
+                  <PlayingCard
+                    key={c.id}
+                    card={c}
+                    modality={match.rules.modality}
+                    vira={match.vira}
+                    size="md"
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Partner cards in 2v2 */}
+            {partnerSeat && partnerSeat.hand.length > 0 && (
+              <div className="mt-4 pt-3 border-t border-white/10">
+                <div className="text-[11px] font-semibold text-emerald-300 mb-1.5">
+                  Cartas do parceiro ({partnerSeat.name})
+                </div>
+                <div className="flex items-center justify-center gap-2">
+                  {partnerSeat.hand.map((c) => (
+                    <PlayingCard
+                      key={c.id}
+                      card={c}
+                      modality={match.rules.modality}
+                      vira={match.vira}
+                      size="md"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-5 grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playFold();
+                  onDecideMaoEspecial(bottomSeatIndex, 'fold');
+                }}
+                className="min-h-[48px] rounded-xl bg-rose-900/70 hover:bg-rose-800 text-rose-100 font-bold text-sm"
+              >
+                Correr
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playAccept();
+                  onDecideMaoEspecial(bottomSeatIndex, 'play');
+                }}
+                className="min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm"
+              >
+                Jogar a Mão
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pass & Play Privacy Screen */}
+      {match.mode === 'pass_and_play' &&
+        match.passAndPlayRevealSeat !== null &&
+        match.phase !== 'match_over' && (
+          <div className="fixed inset-0 z-40 bg-[#121417]/98 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+            <div className="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-3xl mb-4">
+              {getAvatarEmoji(match.seats[match.passAndPlayRevealSeat]?.avatarId || 'zap_clubs')}
+            </div>
+            <h2 className="font-display text-2xl font-extrabold text-white text-balance">
+              Passe o celular para {match.seats[match.passAndPlayRevealSeat]?.name}
+            </h2>
+            <p className="text-sm text-stone-400 mt-2 max-w-xs">
+              Cartas protegidas para evitar espiadas. Toque abaixo somente quando estiver com o aparelho.
+            </p>
+            <button
+              type="button"
+              onClick={onRevealPassAndPlay}
+              className="mt-6 min-h-[52px] px-8 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-display font-extrabold text-base shadow-xl"
+            >
+              Toque para revelar suas cartas
+            </button>
+          </div>
+        )}
+
+      {/* Match Over Summary Modal */}
+      {match.phase === 'match_over' && (
+        <div className="fixed inset-0 z-40 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-3xl bg-[#181b20] border border-white/15 p-6 shadow-2xl text-center">
+            <div className="text-4xl mb-2">{match.winnerTeam === myTeam ? '🏆' : '🃏'}</div>
+            <h2 className="font-display text-2xl font-extrabold text-white">
+              {match.winnerTeam === myTeam ? 'Vitória na Mesa!' : 'Derrota desta vez'}
+            </h2>
+            {(isViewerCreator || isViewerPro) && (
+              <div className="mt-1.5 flex items-center justify-center gap-1.5 text-xs text-stone-300">
+                <span>{bottomSeat?.name}</span>
+                {isViewerCreator ? <CreatorBadge fullLabel /> : <ProBadge />}
+              </div>
+            )}
+            {match.isShutout && (
+              <div className="mt-2 inline-block px-3 py-1 rounded-lg bg-amber-500/20 border border-amber-400/50 text-amber-300 text-xs font-bold">
+                Lavada 12 x 0!
+              </div>
+            )}
+            <div className="mt-4 py-3 px-4 rounded-2xl bg-black/40 border border-white/10 flex items-center justify-around">
+              <div>
+                <div className="text-xs text-emerald-300">Nós</div>
+                <div className="font-mono-tab text-3xl font-extrabold text-white">
+                  {match.scores[0]}
+                </div>
+              </div>
+              <div className="text-stone-500 font-bold">×</div>
+              <div>
+                <div className="text-xs text-rose-300">Eles</div>
+                <div className="font-mono-tab text-3xl font-extrabold text-white">
+                  {match.scores[1]}
+                </div>
+              </div>
+            </div>
+
+            {/* Clean non-intrusive ad/promo strip for free players; zero ads for PRO */}
+            {!isViewerPro && onOpenProModal && (
+              <button
+                type="button"
+                onClick={onOpenProModal}
+                className="mt-3 w-full p-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/15 border border-amber-400/30 flex items-center justify-between gap-2 text-left"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-amber-200 truncate">
+                      Remova anúncios com o Truco PRO Vitalício
+                    </div>
+                    <div className="text-[10px] text-stone-400 truncate">
+                      De R$ 29,90 por R$ 14,90 via Pix · Pagamento único
+                    </div>
+                  </div>
+                </div>
+                <span className="px-2 py-1 rounded-lg bg-amber-400 text-stone-950 text-[10px] font-extrabold shrink-0">
+                  Ver PRO
+                </span>
+              </button>
+            )}
+
+            <div className="mt-5 flex flex-col gap-2.5">
+              {match.mode !== 'pass_and_play' && (
+                <div className="text-xs text-amber-300 font-semibold">
+                  +{match.winnerTeam === myTeam ? (match.isShutout ? 70 : 45) : 15} moedas ganhas na partida
+                </div>
+              )}
+
+              {onAdvanceTournament && match.winnerTeam === myTeam ? (
+                <button
+                  type="button"
+                  onClick={onAdvanceTournament}
+                  className="min-h-[48px] w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-extrabold text-sm"
+                >
+                  Avançar no Campeonato
+                </button>
+              ) : match.mode === 'online_tournament' ? (
+                <button
+                  type="button"
+                  onClick={onExitMatch}
+                  className="min-h-[48px] w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-extrabold text-sm"
+                >
+                  Voltar à Chave do Torneio
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onRematch}
+                  className="min-h-[48px] w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-display font-extrabold text-sm flex items-center justify-center gap-2"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Pedir Revanche</span>
+                </button>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <a
+                  href={whatsappShareHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[46px] rounded-xl bg-[#25D366]/20 hover:bg-[#25D366]/30 border border-[#25D366]/50 text-[#4ade80] font-semibold text-xs flex items-center justify-center gap-1.5"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>WhatsApp</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleNativeShare}
+                  className="min-h-[46px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 font-semibold text-xs flex items-center justify-center gap-1.5"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>{copyFeedback || 'Compartilhar'}</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={onExitMatch}
+                className="min-h-[44px] w-full rounded-xl text-stone-400 hover:text-white text-xs font-medium"
+              >
+                Voltar ao Menu Principal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* History Drawer */}
+      {showHistory && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-[#181b20] border border-white/15 p-5 max-h-[75vh] flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-white/10">
+              <h3 className="font-display text-lg font-bold text-white">Histórico das Mãos</h3>
+              <button
+                type="button"
+                onClick={() => setShowHistory(false)}
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-stone-400 hover:text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="mt-3 overflow-y-auto space-y-2 pr-1">
+              {match.history.length === 0 ? (
+                <p className="text-sm text-stone-400 py-6 text-center">
+                  Nenhuma mão concluída ainda nesta partida.
+                </p>
+              ) : (
+                match.history.map((h) => (
+                  <div
+                    key={h.handNumber}
+                    className="p-3 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="text-xs font-semibold text-stone-100">{h.summary}</div>
+                      <div className="text-[11px] text-stone-400 mt-0.5">
+                        Vazas: {h.tricks.map((t) => (t === 'tie' ? 'Empate' : t === 0 ? 'Nós' : 'Eles')).join(' · ')}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      {h.zapNaCara && (
+                        <div className="text-[10px] font-bold text-emerald-400">Zap na Cara</div>
+                      )}
+                      {h.blefeAprovado && (
+                        <div className="text-[10px] font-bold text-amber-400">Blefe!</div>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Truco Impact Overlay (2–3s) */}
+      <TrucoImpactOverlay impact={activeImpact} batterySaver={settings.batterySaver} />
+    </div>
+  );
+};

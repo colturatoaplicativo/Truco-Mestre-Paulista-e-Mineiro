@@ -1,0 +1,100 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Perfil público visível de jogador autenticado",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "xp": {
+          "type": "number"
+        },
+        "rankTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "nickname", "avatarId", "xp", "rankTitle", "createdAt", "updatedAt"]
+    },
+    "UserPrivateState": {
+      "title": "UserPrivateState",
+      "description": "Dados privados da conta do jogador: e-mail, estatísticas, conquistas, missões e ajustes",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "statsJson": {
+          "type": "object"
+        },
+        "achievements": {
+          "type": "array"
+        },
+        "missions": {
+          "type": "array"
+        },
+        "missionsDate": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "settings": {
+          "type": "object"
+        },
+        "unlockedThemes": {
+          "type": "array"
+        },
+        "unlockedBacks": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "statsJson", "achievements", "missions", "missionsDate", "settings", "unlockedThemes", "unlockedBacks", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "Perfil público de exibição do jogador"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateState" },
+      "description": "Estado privado completo da conta (PII isolada estritamente para o dono)"
+    }
+  }
+}

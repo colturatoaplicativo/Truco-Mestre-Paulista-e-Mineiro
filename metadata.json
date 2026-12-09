@@ -1,0 +1,6 @@
+{
+  "name": "Truco Mestre — Paulista e Mineiro",
+  "description": "Truco brasileiro mobile-first (PWA) com modalidades Paulista e Mineiro, 1v1 e 2v2, Copa do Boteco, Passa e Joga, Multiplayer em tempo real, áudio procedural e estatísticas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

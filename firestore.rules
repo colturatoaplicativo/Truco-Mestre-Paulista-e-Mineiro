@@ -1,0 +1,140 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidUserPublic(data) {
+      return data.keys().hasAll(['uid', 'nickname', 'avatarId', 'xp', 'rankTitle', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'nickname', 'avatarId', 'xp', 'rankTitle', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.nickname is string
+        && data.nickname.size() >= 2
+        && data.nickname.size() <= 24
+        && data.avatarId is string
+        && data.avatarId.size() >= 1
+        && data.avatarId.size() <= 32
+        && data.avatarId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.xp is number
+        && data.xp >= 0
+        && data.xp <= 10000000
+        && data.rankTitle is string
+        && data.rankTitle.size() >= 1
+        && data.rankTitle.size() <= 48
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data) {
+      return data.keys().hasAll(['uid', 'email', 'statsJson', 'achievements', 'missions', 'missionsDate', 'settings', 'unlockedThemes', 'unlockedBacks', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'statsJson', 'achievements', 'missions', 'missionsDate', 'settings', 'unlockedThemes', 'unlockedBacks', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.statsJson is map
+        && data.statsJson.keys().size() <= 20
+        && data.achievements is list
+        && data.achievements.size() <= 40
+        && (data.achievements.size() == 0 || data.achievements[0] is string)
+        && data.missions is list
+        && data.missions.size() <= 5
+        && (data.missions.size() == 0 || data.missions[0] is map)
+        && data.missionsDate is string
+        && data.missionsDate.size() <= 16
+        && data.settings is map
+        && data.settings.keys().size() <= 25
+        && data.unlockedThemes is list
+        && data.unlockedThemes.size() <= 10
+        && (data.unlockedThemes.size() == 0 || data.unlockedThemes[0] is string)
+        && data.unlockedBacks is list
+        && data.unlockedBacks.size() <= 10
+        && (data.unlockedBacks.size() == 0 || data.unlockedBacks[0] is string)
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserPublic(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'avatarId', 'xp', 'rankTitle', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(docId) && docId == 'state';
+        allow list: if false;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'state'
+          && isValidUserPrivate(incoming())
+          && incoming().updatedAt == request.time;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'state'
+          && isValidUserPrivate(incoming())
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'email',
+            'statsJson',
+            'achievements',
+            'missions',
+            'missionsDate',
+            'settings',
+            'unlockedThemes',
+            'unlockedBacks',
+            'updatedAt'
+          ]);
+
+        allow delete: if false;
+      }
+    }
+  }
+}
