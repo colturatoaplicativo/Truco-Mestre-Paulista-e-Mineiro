@@ -7,6 +7,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
@@ -30,11 +31,81 @@ import {
 // Token kept exclusively in JS memory (never in localStorage)
 let serverBearerToken: string | null = null;
 let serverUserMode = false;
+let authActionInProgress = false;
 
 export interface AuthActionResult {
   profile: UserProfileState;
   notice?: string;
   previewResetCode?: string;
+}
+
+function isValidEmailFormat(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+function translateAuthError(err: unknown): Error {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return new Error('Este e-mail já está cadastrado. Use a aba Entrar ou recupere sua senha.');
+    case 'auth/invalid-email':
+      return new Error('Digite um endereço de e-mail válido.');
+    case 'auth/weak-password':
+      return new Error('A senha precisa ter pelo menos 6 caracteres.');
+    case 'auth/user-not-found':
+      return new Error('Nenhuma conta encontrada com este e-mail.');
+    case 'auth/wrong-password':
+      return new Error('Senha incorreta. Confira ou use a aba Recuperar.');
+    case 'auth/invalid-credential':
+    case 'auth/invalid-login-credentials':
+      return new Error('E-mail ou senha incorretos.');
+    case 'auth/too-many-requests':
+      return new Error('Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.');
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return new Error('Login com Google cancelado.');
+    case 'auth/popup-blocked':
+      return new Error('O navegador bloqueou a janela do Google. Permita pop-ups e tente novamente.');
+    case 'auth/unauthorized-domain':
+      return new Error('Domínio não autorizado para login Google neste ambiente. Entre com e-mail e senha.');
+    case 'auth/network-request-failed':
+      return new Error('Falha de conexão. Verifique sua internet e tente novamente.');
+    case 'auth/user-disabled':
+      return new Error('Esta conta está desativada.');
+    default:
+      if (err instanceof Error && err.message && !err.message.startsWith('Firebase:')) {
+        return err;
+      }
+      return new Error('Não foi possível concluir a autenticação. Confira seus dados e tente novamente.');
+  }
+}
+
+async function fetchServerProfileWithToken(token: string): Promise<UserProfileState | null> {
+  try {
+    const res = await fetch('/api/profile', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { profile?: UserProfileState };
+    return data.profile || null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveServerProfileWithToken(token: string, profile: UserProfileState): Promise<void> {
+  try {
+    await fetch('/api/profile', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ profile }),
+    });
+  } catch {
+    // Ignore transient network failures
+  }
 }
 
 function mergeWithGuest(loaded: UserProfileState, guest: UserProfileState, importGuest: boolean): UserProfileState {
@@ -145,12 +216,44 @@ function mergeWithGuest(loaded: UserProfileState, guest: UserProfileState, impor
 
 async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): Promise<UserProfileState> {
   if (!user.emailVerified) {
-    return {
+    try {
+      const idToken = await user.getIdToken();
+      const serverProfile = await fetchServerProfileWithToken(idToken);
+      if (serverProfile) {
+        return {
+          ...serverProfile,
+          uid: user.uid,
+          email: user.email || serverProfile.email,
+          isGuest: false,
+        };
+      }
+    } catch {
+      // Fallback to basic profile below
+    }
+    const creatorAuto = isCreatorEmail(user.email);
+    const initialNick =
+      user.displayName?.trim() ||
+      (fallbackGuest.settings.nickname && fallbackGuest.settings.nickname !== 'Jogador'
+        ? fallbackGuest.settings.nickname
+        : user.email?.split('@')[0] || 'Jogador');
+    const baseUnverified: UserProfileState = {
       ...fallbackGuest,
       uid: user.uid,
       email: user.email,
       isGuest: false,
+      isPro: fallbackGuest.isPro || creatorAuto,
+      proActivatedAt: fallbackGuest.proActivatedAt || (creatorAuto ? Date.now() : null),
+      settings: {
+        ...fallbackGuest.settings,
+        nickname: initialNick.slice(0, 24),
+      },
     };
+    const unlocks = computeUnlocksForProfile(baseUnverified);
+    baseUnverified.unlockedThemes = unlocks.unlockedThemes;
+    baseUnverified.unlockedBacks = unlocks.unlockedBacks;
+    baseUnverified.unlockedAvatars = unlocks.unlockedAvatars;
+    baseUnverified.unlockedReactions = unlocks.unlockedReactions;
+    return baseUnverified;
   }
   const publicRef = doc(db, 'users', user.uid);
   const privateRef = doc(db, 'users', user.uid, 'private', 'state');
@@ -336,8 +439,8 @@ async function saveToFirestore(profile: UserProfileState, isNew = false): Promis
         tournamentWins: profile.tournamentWins,
         onlineTournamentWins: profile.onlineTournamentWins,
         coins: profile.coins,
-        unlockedAvatars: profile.unlockedAvatars.slice(0, 20),
-        unlockedReactions: profile.unlockedReactions.slice(0, 20),
+        unlockedAvatars: profile.unlockedAvatars.slice(0, 50),
+        unlockedReactions: profile.unlockedReactions.slice(0, 30),
         exclusiveRanks: profile.exclusiveRanks.slice(0, 15),
         activeExclusiveRank: profile.activeExclusiveRank,
         shareRewardsClaimed: Math.min(
@@ -396,7 +499,7 @@ export function subscribeFirebaseAuth(
   onUserProfile: (profile: UserProfileState | null) => void
 ): () => void {
   return onAuthStateChanged(auth, async (user) => {
-    if (serverUserMode) return;
+    if (serverUserMode || authActionInProgress) return;
     if (!user) {
       onUserProfile(null);
       return;
@@ -418,49 +521,81 @@ export async function registerWithEmail(
   currentGuest: UserProfileState,
   importGuest: boolean
 ): Promise<AuthActionResult> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanNickname = nickname.trim().slice(0, 24);
+  if (cleanNickname.length < 2) {
+    throw new Error('O apelido precisa ter pelo menos 2 caracteres.');
+  }
+  if (!isValidEmailFormat(cleanEmail)) {
+    throw new Error('Digite um endereço de e-mail válido.');
+  }
+  if (password.length < 6) {
+    throw new Error('A senha precisa ter pelo menos 6 caracteres.');
+  }
+
+  authActionInProgress = true;
   try {
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
     serverUserMode = false;
     serverBearerToken = null;
+    try {
+      await updateProfile(cred.user, { displayName: cleanNickname });
+    } catch {
+      // Ignore displayName update failure
+    }
     try {
       await sendEmailVerification(cred.user);
     } catch {
       // Ignora se envio automático falhar
     }
     const base = createGuestProfile();
-    const initial: UserProfileState = mergeWithGuest(
+    const creatorAuto = isCreatorEmail(cred.user.email || cleanEmail);
+    let initial: UserProfileState = mergeWithGuest(
       {
         ...base,
         uid: cred.user.uid,
-        email: cred.user.email,
+        email: cred.user.email || cleanEmail,
         isGuest: false,
-        settings: { ...base.settings, nickname: nickname.trim().slice(0, 24) || 'Jogador' },
+        isPro: creatorAuto,
+        proActivatedAt: creatorAuto ? Date.now() : null,
+        settings: { ...base.settings, nickname: cleanNickname },
       },
       currentGuest,
       importGuest
     );
+    initial = await syncServerProStatus(initial);
+    const idToken = await cred.user.getIdToken().catch(() => null);
+    if (idToken) {
+      await saveServerProfileWithToken(idToken, initial);
+    }
     if (cred.user.emailVerified) {
       await saveToFirestore(initial, true);
     }
     return {
       profile: initial,
-      notice: 'Conta criada! Verifique seu e-mail para ativar a sincronização completa na nuvem.',
+      notice: cred.user.emailVerified
+        ? 'Conta criada e sincronizada!'
+        : 'Conta criada e salva! Confirme o link enviado ao seu e-mail para ativar também a sincronização na nuvem.',
     };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
-    if (
+    const shouldFallbackToServer =
       code === 'auth/operation-not-allowed' ||
       code === 'auth/configuration-not-found' ||
-      code === 'auth/network-request-failed'
-    ) {
-      // Fallback para autenticação e-mail/senha segura no servidor Express
+      code === 'auth/admin-restricted-operation' ||
+      code === 'auth/internal-error' ||
+      code === 'auth/network-request-failed' ||
+      code === 'auth/invalid-api-key' ||
+      code === 'auth/app-not-authorized';
+
+    if (shouldFallbackToServer) {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: email.trim(),
+          email: cleanEmail,
           password,
-          nickname: nickname.trim(),
+          nickname: cleanNickname,
           guestProfile: importGuest ? currentGuest : undefined,
         }),
       });
@@ -470,10 +605,12 @@ export async function registerWithEmail(
       serverUserMode = true;
       return {
         profile: data.profile,
-        notice: 'Conta criada e salva no servidor da sessão.',
+        notice: 'Conta criada e salva com sucesso!',
       };
     }
-    throw err;
+    throw translateAuthError(err);
+  } finally {
+    authActionInProgress = false;
   }
 }
 
@@ -483,43 +620,67 @@ export async function loginWithEmail(
   currentGuest: UserProfileState,
   importGuest: boolean
 ): Promise<AuthActionResult> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!isValidEmailFormat(cleanEmail)) {
+    throw new Error('Digite um endereço de e-mail válido.');
+  }
+  if (!password || password.length < 6) {
+    throw new Error('Informe sua senha (mínimo 6 caracteres).');
+  }
+
+  authActionInProgress = true;
   try {
-    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
     serverUserMode = false;
     serverBearerToken = null;
     const loaded = await loadFromFirestore(cred.user, currentGuest);
     let merged = mergeWithGuest(loaded, currentGuest, importGuest);
     merged = await syncServerProStatus(merged);
+    const idToken = await cred.user.getIdToken().catch(() => null);
+    if (idToken) {
+      await saveServerProfileWithToken(idToken, merged);
+    }
     if (importGuest && cred.user.emailVerified) {
       await saveToFirestore(merged);
     }
     return { profile: merged };
   } catch (err: unknown) {
     const code = (err as { code?: string })?.code || '';
-    if (
+    const shouldTryServerFallback =
       code === 'auth/operation-not-allowed' ||
       code === 'auth/configuration-not-found' ||
+      code === 'auth/admin-restricted-operation' ||
       code === 'auth/user-not-found' ||
-      code === 'auth/invalid-credential'
-    ) {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        serverBearerToken = data.token;
-        serverUserMode = true;
-        const merged = mergeWithGuest(data.profile, currentGuest, importGuest);
-        if (importGuest) await persistProfile(merged);
-        return { profile: merged };
-      }
-      if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
+      code === 'auth/invalid-credential' ||
+      code === 'auth/invalid-login-credentials' ||
+      code === 'auth/internal-error' ||
+      code === 'auth/network-request-failed';
+
+    if (shouldTryServerFallback) {
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: cleanEmail, password }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          serverBearerToken = data.token;
+          serverUserMode = true;
+          const merged = mergeWithGuest(data.profile, currentGuest, importGuest);
+          if (importGuest) await persistProfile(merged);
+          return { profile: merged };
+        }
         throw new Error(data.error || 'E-mail ou senha incorretos.');
+      } catch (serverErr: unknown) {
+        if (serverErr instanceof Error && serverErr.message) {
+          throw serverErr;
+        }
       }
     }
-    throw err;
+    throw translateAuthError(err);
+  } finally {
+    authActionInProgress = false;
   }
 }
 
@@ -527,28 +688,47 @@ export async function loginWithGoogle(
   currentGuest: UserProfileState,
   importGuest: boolean
 ): Promise<AuthActionResult> {
-  const provider = new GoogleAuthProvider();
-  const cred = await signInWithPopup(auth, provider);
-  serverUserMode = false;
-  serverBearerToken = null;
-  const loaded = await loadFromFirestore(cred.user, currentGuest);
-  let merged = mergeWithGuest(loaded, currentGuest, importGuest);
-  merged = await syncServerProStatus(merged);
-  if (importGuest && cred.user.emailVerified) {
-    await saveToFirestore(merged);
+  authActionInProgress = true;
+  try {
+    const provider = new GoogleAuthProvider();
+    const cred = await signInWithPopup(auth, provider);
+    serverUserMode = false;
+    serverBearerToken = null;
+    const loaded = await loadFromFirestore(cred.user, currentGuest);
+    let merged = mergeWithGuest(loaded, currentGuest, importGuest);
+    merged = await syncServerProStatus(merged);
+    const idToken = await cred.user.getIdToken().catch(() => null);
+    if (idToken) {
+      await saveServerProfileWithToken(idToken, merged);
+    }
+    if (importGuest && cred.user.emailVerified) {
+      await saveToFirestore(merged);
+    }
+    return { profile: merged };
+  } catch (err: unknown) {
+    throw translateAuthError(err);
+  } finally {
+    authActionInProgress = false;
   }
-  return { profile: merged };
 }
 
 export async function recoverPassword(email: string): Promise<{ message: string; previewResetCode?: string }> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!isValidEmailFormat(cleanEmail)) {
+    throw new Error('Digite um endereço de e-mail válido.');
+  }
   try {
-    await sendPasswordResetEmail(auth, email.trim());
-    return { message: 'E-mail de recuperação enviado! Confira sua caixa de entrada.' };
-  } catch {
+    await sendPasswordResetEmail(auth, cleanEmail);
+    return { message: 'E-mail de recuperação enviado! Confira sua caixa de entrada e spam.' };
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/invalid-email') {
+      throw translateAuthError(err);
+    }
     const res = await fetch('/api/auth/recover', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: email.trim() }),
+      body: JSON.stringify({ email: cleanEmail }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Não foi possível iniciar a recuperação.');
@@ -567,7 +747,7 @@ export async function completeServerResetPassword(
   const res = await fetch('/api/auth/reset-password', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: email.trim(), code: code.trim(), newPassword }),
+    body: JSON.stringify({ email: email.trim().toLowerCase(), code: code.trim(), newPassword }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Erro ao redefinir senha.');
@@ -576,18 +756,17 @@ export async function completeServerResetPassword(
 export async function persistProfile(profile: UserProfileState): Promise<void> {
   if (profile.isGuest) return;
   if (serverUserMode && serverBearerToken) {
-    await fetch('/api/profile', {
-      method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${serverBearerToken}`,
-      },
-      body: JSON.stringify({ profile }),
-    });
+    await saveServerProfileWithToken(serverBearerToken, profile);
     return;
   }
-  if (auth.currentUser?.emailVerified) {
-    await saveToFirestore(profile);
+  if (auth.currentUser) {
+    const idToken = await auth.currentUser.getIdToken().catch(() => null);
+    if (idToken) {
+      await saveServerProfileWithToken(idToken, profile);
+    }
+    if (auth.currentUser.emailVerified) {
+      await saveToFirestore(profile);
+    }
   }
 }
 

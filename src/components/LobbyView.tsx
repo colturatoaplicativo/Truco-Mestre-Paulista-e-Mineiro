@@ -264,7 +264,11 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
         <div>
           <div className="text-xs font-bold text-emerald-400 mb-2 flex items-center gap-1.5">
             <Users className="w-4 h-4" />
-            <span>Equipe A (Nós)</span>
+            <span>
+              {lobby.rules.format === '2v2'
+                ? 'Dupla A (Assentos opostos · A1 e A2)'
+                : 'Jogador 1 (Individual 1v1)'}
+            </span>
           </div>
           <div className="space-y-2">{team0.map(renderSeatCard)}</div>
         </div>
@@ -272,7 +276,11 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
         <div>
           <div className="text-xs font-bold text-rose-400 mb-2 flex items-center gap-1.5">
             <Users className="w-4 h-4" />
-            <span>Equipe B (Eles)</span>
+            <span>
+              {lobby.rules.format === '2v2'
+                ? 'Dupla B (Assentos opostos · B1 e B2)'
+                : 'Jogador 2 (Individual 1v1)'}
+            </span>
           </div>
           <div className="space-y-2">{team1.map(renderSeatCard)}</div>
         </div>

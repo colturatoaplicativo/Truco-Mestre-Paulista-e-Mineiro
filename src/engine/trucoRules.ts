@@ -272,6 +272,8 @@ export function dealNewHandState(prev: MatchState): MatchState {
     vira,
     currentTrickIndex: 0,
     trickCards: [],
+    lastTrickCards: [],
+    lastTrickWinner: null,
     trickWinners: [],
     handStake: maoEspecialTeam !== null ? getMaoEspecialPlayValue(prev.rules.modality) : baseStake,
     lastTrucoTeam: null,
@@ -328,6 +330,8 @@ export function createInitialMatch(params: {
     vira: null,
     currentTrickIndex: 0,
     trickCards: [],
+    lastTrickCards: [],
+    lastTrickWinner: null,
     trickWinners: [],
     trickStarterSeat: 1 % baseSeats.length,
     handStake: getBaseHandValue(params.rules.modality),
@@ -357,9 +361,10 @@ export function canSeatCallTruco(state: MatchState, seatIndex: number): boolean 
   if (state.rules.noTruco) return false;
   if (state.isMaoDeFerro || state.maoEspecialTeam !== null) return false;
   if (state.phase !== 'playing') return false;
-  if (state.turnSeat !== seatIndex) return false;
-  const team = state.seats[seatIndex].team;
-  if (state.lastTrucoTeam === team) return false;
+  const seat = state.seats[seatIndex];
+  if (!seat) return false;
+  if (state.rules.format === '1v1' && state.turnSeat !== seatIndex) return false;
+  if (state.lastTrucoTeam === seat.team) return false;
   return getNextTrucoValue(state.handStake, state.rules.modality) !== null;
 }
 
@@ -473,13 +478,15 @@ export function applyPlayCard(
       ...state,
       seats: updatedSeats,
       trickCards: newTrickCards,
+      lastTrickCards: [],
+      lastTrickWinner: null,
       turnSeat: nextTurn,
       turnDeadlineAt: Date.now() + 25000,
       passAndPlayRevealSeat: state.mode === 'pass_and_play' ? nextTurn : null,
     };
   }
 
-  // Trick completed!
+  // Trick completed! Clear active trickCards so next trick evaluates strictly on its own cards.
   const { winnerTeam: trickWinner, winningPlay } = resolveTrickWinner(
     newTrickCards,
     updatedSeats,
@@ -500,7 +507,9 @@ export function applyPlayCard(
   const intermediateState: MatchState = {
     ...state,
     seats: updatedSeats,
-    trickCards: newTrickCards,
+    trickCards: [],
+    lastTrickCards: newTrickCards,
+    lastTrickWinner: trickWinner,
     trickWinners: newTrickWinners,
     currentTrickIndex: state.currentTrickIndex + 1,
     trickStarterSeat: nextStarter,

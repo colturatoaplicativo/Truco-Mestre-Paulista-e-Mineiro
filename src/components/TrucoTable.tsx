@@ -156,7 +156,36 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   }, [match, viewerPlayerId]);
 
   const bottomSeat = match.seats[bottomSeatIndex];
-  const myTeam = bottomSeat?.team ?? 0;
+  const myTeam: 0 | 1 = bottomSeat?.team ?? 0;
+  const oppTeam: 0 | 1 = myTeam === 0 ? 1 : 0;
+  const isPassAndPlay = match.mode === 'pass_and_play';
+  const isDoubles = match.rules.format === '2v2';
+  const displayScores: [number, number] = isPassAndPlay
+    ? match.scores
+    : [match.scores[myTeam], match.scores[oppTeam]];
+  const leftTeamLabel = isPassAndPlay
+    ? isDoubles
+      ? 'Dupla A'
+      : 'Jog. 1'
+    : isDoubles
+    ? 'Nós (Dupla)'
+    : 'Você';
+  const rightTeamLabel = isPassAndPlay
+    ? isDoubles
+      ? 'Dupla B'
+      : 'Jog. 2'
+    : isDoubles
+    ? 'Eles (Dupla)'
+    : 'Rival';
+  const activeTurnSeat = match.seats[match.turnSeat];
+  const activeBoardTeam: 0 | 1 | null =
+    match.phase === 'playing' && activeTurnSeat
+      ? isPassAndPlay
+        ? activeTurnSeat.team
+        : activeTurnSeat.team === myTeam
+        ? 0
+        : 1
+      : null;
 
   // Reset cover card when trick changes back to 0 or turn changes
   useEffect(() => {
@@ -295,7 +324,12 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
     const now = Date.now();
     return [...match.bubbles]
       .reverse()
-      .find((b) => b.seatIndex === seatIdx && now - b.timestamp < 5500);
+      .find(
+        (b) =>
+          b.seatIndex === seatIdx &&
+          now - b.timestamp < 5500 &&
+          (b.targetTeamOnly === undefined || b.targetTeamOnly === myTeam)
+      );
   };
 
   const getSeatActiveReaction = (seatIdx: number) => {
@@ -340,7 +374,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
     const shutout = match.isShutout ? ' 🧹 LAVADA 12x0!' : '';
     const emoji = won ? '🏆 Vitória' : '🃏 Derrota';
     const creatorSig = isViewerCreator ? '\n👑 Mesa criada pelo autor do Truco Mestre' : '';
-    return `${emoji} no Truco Mestre! (${mod} ${match.rules.format})\nPlacar: Nós ${match.scores[0]} x ${match.scores[1]} Eles${shutout}${creatorSig}\nVenha jogar comigo: ${window.location.origin}`;
+    return `${emoji} no Truco Mestre! (${mod} ${match.rules.format})\nPlacar: ${leftTeamLabel} ${displayScores[0]} x ${displayScores[1]} ${rightTeamLabel}${shutout}${creatorSig}\nVenha jogar comigo: ${window.location.origin}`;
   };
 
   const whatsappShareHref = `https://wa.me/?text=${encodeURIComponent(buildShareText())}`;
@@ -436,34 +470,54 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
         </div>
 
         <ScoreBoardTentos
-          scores={match.scores}
+          scores={displayScores}
           modality={match.rules.modality}
           handStake={match.handStake}
-          team0Label={match.mode === 'pass_and_play' ? 'Equipe A' : 'Nós'}
-          team1Label={match.mode === 'pass_and_play' ? 'Equipe B' : 'Eles'}
+          team0Label={leftTeamLabel}
+          team1Label={rightTeamLabel}
           isMaoDeFerro={match.isMaoDeFerro}
+          activeTeamIndex={activeBoardTeam}
         />
       </header>
 
       {/* Center Play Area */}
       <main className="relative z-10 flex-1 max-w-2xl w-full mx-auto px-3 flex flex-col justify-between py-1 min-h-0">
-        {/* Top Seat */}
+        {/* Top Seat (Parceiro no 2v2 / Rival no 1v1) */}
         {topSeat && (
           <div className="flex flex-col items-center relative">
             <div
-              className={`flex items-center gap-2 px-3 py-1 rounded-xl border ${
+              className={`flex items-center gap-2 px-3 py-1 rounded-xl border transition-all ${
                 match.turnSeat === topSeat.seatIndex && match.phase === 'playing'
-                  ? 'bg-emerald-950/85 border-emerald-400'
+                  ? topSeat.team === myTeam
+                    ? 'bg-emerald-950/90 border-amber-400 ring-1 ring-amber-400/50'
+                    : 'bg-rose-950/85 border-amber-400 ring-1 ring-amber-400/50'
+                  : topSeat.team === myTeam
+                  ? 'bg-emerald-950/45 border-emerald-500/35'
                   : 'bg-black/55 border-white/10'
               }`}
             >
               <span className="text-base">{getAvatarEmoji(topSeat.avatarId)}</span>
-              <span className="text-xs font-semibold text-stone-100 max-w-[120px] truncate">
-                {topSeat.name}
-              </span>
-              {topSeat.isCreator && <CreatorBadge compact />}
-              {!topSeat.isCreator && topSeat.isPro && <ProBadge compact />}
-              <span className="font-mono-tab text-[11px] text-stone-400">
+              <div className="flex flex-col leading-tight min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-stone-100 max-w-[120px] truncate">
+                    {topSeat.name}
+                  </span>
+                  {topSeat.isCreator && <CreatorBadge compact />}
+                  {!topSeat.isCreator && topSeat.isPro && <ProBadge compact />}
+                </div>
+                <span
+                  className={`text-[10px] font-bold ${
+                    topSeat.team === myTeam ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {isDoubles
+                    ? topSeat.team === myTeam
+                      ? 'Parceiro · Sua Dupla'
+                      : 'Dupla Rival'
+                    : 'Adversário'}
+                </span>
+              </div>
+              <span className="font-mono-tab text-[11px] text-stone-300">
                 {topSeat.cardsCount}🃏
               </span>
             </div>
@@ -490,18 +544,19 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
         <div className="flex items-center justify-between gap-2 my-auto">
           {/* Left Seat (2v2) */}
           {leftSeat ? (
-            <div className="w-16 sm:w-24 flex flex-col items-center gap-1">
+            <div className="w-18 sm:w-24 flex flex-col items-center gap-1">
               <div
-                className={`px-2 py-1 rounded-xl border text-center w-full ${
+                className={`px-2 py-1.5 rounded-xl border text-center w-full transition-all ${
                   match.turnSeat === leftSeat.seatIndex && match.phase === 'playing'
-                    ? 'bg-emerald-950/85 border-emerald-400'
-                    : 'bg-black/55 border-white/10'
+                    ? 'bg-rose-950/90 border-amber-400 ring-1 ring-amber-400/50'
+                    : 'bg-black/55 border-rose-500/25'
                 }`}
               >
                 <div className="text-sm">{getAvatarEmoji(leftSeat.avatarId)}</div>
                 <div className="text-[11px] font-semibold truncate text-stone-100">
                   {leftSeat.name}
                 </div>
+                <div className="text-[9px] font-bold text-rose-300">Dupla Rival</div>
                 {leftSeat.isCreator && (
                   <div className="my-0.5 flex justify-center">
                     <CreatorBadge compact />
@@ -521,9 +576,17 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   {getSeatLatestBubble(leftSeat.seatIndex)!.text}
                 </div>
               )}
+              {getSeatActiveReaction(leftSeat.seatIndex) && (
+                <div
+                  key={getSeatActiveReaction(leftSeat.seatIndex)!.id}
+                  className={`px-2 py-0.5 rounded-lg bg-black/80 border border-amber-400/50 flex items-center gap-1 shadow ${getSeatActiveReaction(leftSeat.seatIndex)!.animCls}`}
+                >
+                  <span className="text-base">{getSeatActiveReaction(leftSeat.seatIndex)!.emoji}</span>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="w-4" />
+            <div className="w-2" />
           )}
 
           {/* Center Trick Zone & Vira */}
@@ -549,7 +612,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
             )}
 
             {/* Trick indicators + Vira */}
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 flex-wrap justify-center">
               <div className="flex items-center gap-1.5 bg-black/50 px-2.5 py-1 rounded-xl border border-white/10">
                 {[0, 1, 2].map((idx) => {
                   const res = match.trickWinners[idx];
@@ -563,12 +626,27 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                       : res === myTeam
                       ? 'bg-emerald-500 text-stone-950'
                       : 'bg-rose-500 text-white';
+                  const titleLabel =
+                    res === undefined
+                      ? `${idx + 1}ª Vaza`
+                      : res === 'tie'
+                      ? `${idx + 1}ª Vaza: Cangada`
+                      : res === myTeam
+                      ? `${idx + 1}ª Vaza: Nossa`
+                      : `${idx + 1}ª Vaza: Deles`;
                   return (
                     <span
                       key={idx}
-                      className={`w-6 h-6 rounded-lg font-mono-tab text-[11px] font-bold flex items-center justify-center ${cls}`}
+                      title={titleLabel}
+                      className={`px-1.5 h-6 min-w-[26px] rounded-lg font-mono-tab text-[11px] font-bold flex items-center justify-center ${cls}`}
                     >
-                      {res === 'tie' ? '=' : `${idx + 1}ª`}
+                      {res === undefined
+                        ? `${idx + 1}ª`
+                        : res === 'tie'
+                        ? '='
+                        : res === myTeam
+                        ? '✓'
+                        : '✕'}
                     </span>
                   );
                 })}
@@ -588,50 +666,99 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
             </div>
 
             {/* Played Cards on Table */}
-            <div className="min-h-[104px] sm:min-h-[120px] flex items-center justify-center gap-2 sm:gap-3 flex-wrap">
-              {match.trickCards.length === 0 ? (
-                <div className="text-xs text-stone-300/70 bg-black/30 px-3 py-1.5 rounded-xl border border-white/5">
-                  {match.phase === 'hand_over'
-                    ? 'Preparando próxima mão...'
-                    : `Vez de ${match.seats[match.turnSeat]?.name}`}
-                </div>
-              ) : (
-                match.trickCards.map((play) => (
+            {(() => {
+              const activeCards = match.trickCards;
+              const finishedCards = activeCards.length === 0 ? match.lastTrickCards || [] : [];
+              const displayCards = activeCards.length > 0 ? activeCards : finishedCards;
+              const showingFinished = activeCards.length === 0 && finishedCards.length > 0;
+
+              return (
+                <div className="flex flex-col items-center gap-1.5">
                   <div
-                    key={`${play.seatIndex}_${play.card.id}`}
-                    className="flex flex-col items-center gap-1 animate-card-in"
+                    className={`min-h-[104px] sm:min-h-[120px] flex items-center justify-center gap-2 sm:gap-3 flex-wrap ${
+                      showingFinished ? 'opacity-85' : ''
+                    }`}
                   >
-                    <PlayingCard
-                      card={play.card}
-                      faceDown={play.faceDown}
-                      modality={match.rules.modality}
-                      vira={match.vira}
-                      cardBack={settings.cardBack}
-                      size="md"
-                    />
-                    <span className="text-[10px] font-medium text-stone-200 bg-black/60 px-1.5 py-0.5 rounded max-w-[74px] truncate">
-                      {match.seats[play.seatIndex].name}
-                    </span>
+                    {displayCards.length === 0 ? (
+                      <div className="text-xs text-stone-200 bg-black/45 px-3 py-1.5 rounded-xl border border-white/10">
+                        {match.phase === 'hand_over'
+                          ? 'Preparando próxima mão...'
+                          : activeTurnSeat
+                          ? `Vez de ${activeTurnSeat.name}${
+                              isDoubles
+                                ? activeTurnSeat.team === myTeam
+                                  ? ' · Sua Dupla'
+                                  : ' · Dupla Rival'
+                                : ''
+                            }`
+                          : 'Aguardando...'}
+                      </div>
+                    ) : (
+                      displayCards.map((play) => {
+                        const playSeat = match.seats[play.seatIndex];
+                        const isSameTeam = playSeat?.team === myTeam;
+                        return (
+                          <div
+                            key={`${play.seatIndex}_${play.card.id}`}
+                            className="flex flex-col items-center gap-1 animate-card-in"
+                          >
+                            <PlayingCard
+                              card={play.card}
+                              faceDown={play.faceDown}
+                              modality={match.rules.modality}
+                              vira={match.vira}
+                              cardBack={settings.cardBack}
+                              size="md"
+                            />
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded max-w-[78px] truncate border ${
+                                isSameTeam
+                                  ? 'bg-emerald-950/85 border-emerald-400/40 text-emerald-200'
+                                  : 'bg-rose-950/85 border-rose-400/40 text-rose-200'
+                              }`}
+                            >
+                              {playSeat?.name}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
-                ))
-              )}
-            </div>
+
+                  {showingFinished && match.phase === 'playing' && (
+                    <div className="text-[11px] font-semibold text-amber-200 bg-black/55 px-2.5 py-0.5 rounded-lg border border-white/10">
+                      {match.lastTrickWinner === 'tie'
+                        ? 'Vaza cangada · '
+                        : match.lastTrickWinner === myTeam
+                        ? isDoubles
+                          ? 'Vaza da Sua Dupla · '
+                          : 'Você levou a vaza · '
+                        : isDoubles
+                        ? 'Vaza da Dupla Rival · '
+                        : 'Rival levou a vaza · '}
+                      {activeTurnSeat ? `Vez de ${activeTurnSeat.name}` : ''}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Right Seat (2v2) */}
           {rightSeat ? (
-            <div className="w-16 sm:w-24 flex flex-col items-center gap-1">
+            <div className="w-18 sm:w-24 flex flex-col items-center gap-1">
               <div
-                className={`px-2 py-1 rounded-xl border text-center w-full ${
+                className={`px-2 py-1.5 rounded-xl border text-center w-full transition-all ${
                   match.turnSeat === rightSeat.seatIndex && match.phase === 'playing'
-                    ? 'bg-emerald-950/85 border-emerald-400'
-                    : 'bg-black/55 border-white/10'
+                    ? 'bg-rose-950/90 border-amber-400 ring-1 ring-amber-400/50'
+                    : 'bg-black/55 border-rose-500/25'
                 }`}
               >
                 <div className="text-sm">{getAvatarEmoji(rightSeat.avatarId)}</div>
                 <div className="text-[11px] font-semibold truncate text-stone-100">
                   {rightSeat.name}
                 </div>
+                <div className="text-[9px] font-bold text-rose-300">Dupla Rival</div>
                 {rightSeat.isCreator && (
                   <div className="my-0.5 flex justify-center">
                     <CreatorBadge compact />
@@ -651,9 +778,17 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   {getSeatLatestBubble(rightSeat.seatIndex)!.text}
                 </div>
               )}
+              {getSeatActiveReaction(rightSeat.seatIndex) && (
+                <div
+                  key={getSeatActiveReaction(rightSeat.seatIndex)!.id}
+                  className={`px-2 py-0.5 rounded-lg bg-black/80 border border-amber-400/50 flex items-center gap-1 shadow ${getSeatActiveReaction(rightSeat.seatIndex)!.animCls}`}
+                >
+                  <span className="text-base">{getSeatActiveReaction(rightSeat.seatIndex)!.emoji}</span>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="w-4" />
+            <div className="w-2" />
           )}
         </div>
 
@@ -1101,16 +1236,16 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
             )}
             <div className="mt-4 py-3 px-4 rounded-2xl bg-black/40 border border-white/10 flex items-center justify-around">
               <div>
-                <div className="text-xs text-emerald-300">Nós</div>
+                <div className="text-xs text-emerald-300">{leftTeamLabel}</div>
                 <div className="font-mono-tab text-3xl font-extrabold text-white">
-                  {match.scores[0]}
+                  {displayScores[0]}
                 </div>
               </div>
               <div className="text-stone-500 font-bold">×</div>
               <div>
-                <div className="text-xs text-rose-300">Eles</div>
+                <div className="text-xs text-rose-300">{rightTeamLabel}</div>
                 <div className="font-mono-tab text-3xl font-extrabold text-white">
-                  {match.scores[1]}
+                  {displayScores[1]}
                 </div>
               </div>
             </div>
@@ -1233,7 +1368,20 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                     <div>
                       <div className="text-xs font-semibold text-stone-100">{h.summary}</div>
                       <div className="text-[11px] text-stone-400 mt-0.5">
-                        Vazas: {h.tricks.map((t) => (t === 'tie' ? 'Empate' : t === 0 ? 'Nós' : 'Eles')).join(' · ')}
+                        Vazas:{' '}
+                        {h.tricks
+                          .map((t) =>
+                            t === 'tie'
+                              ? 'Empate'
+                              : isPassAndPlay
+                              ? t === 0
+                                ? leftTeamLabel
+                                : rightTeamLabel
+                              : t === myTeam
+                              ? 'Nós'
+                              : 'Eles'
+                          )
+                          .join(' · ')}
                       </div>
                     </div>
                     <div className="text-right shrink-0">

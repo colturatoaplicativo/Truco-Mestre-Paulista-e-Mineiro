@@ -87,6 +87,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [hasServerResetCode, setHasServerResetCode] = useState(false);
 
+  useEffect(() => {
+    if (!open) return;
+    setError('');
+    setInfo('');
+    setHasServerResetCode(false);
+    if (!nickname.trim() && profile.settings.nickname) {
+      setNickname(profile.settings.nickname);
+    }
+  }, [open, profile.settings.nickname]);
+
   if (!open) return null;
 
   const hasGuestProgress = profile.isGuest && (profile.xp > 0 || profile.stats.geral.gamesPlayed > 0);
@@ -95,26 +105,46 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setError('');
     setInfo('');
+
+    const cleanEmail = email.trim();
+    const cleanNickname = nickname.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('Digite um endereço de e-mail válido.');
+      return;
+    }
+    if (tab === 'register' && cleanNickname.length < 2) {
+      setError('O apelido na mesa precisa ter pelo menos 2 caracteres.');
+      return;
+    }
+    if (tab !== 'recover' && password.length < 6) {
+      setError('A senha precisa ter pelo menos 6 caracteres.');
+      return;
+    }
+    if (tab === 'recover' && hasServerResetCode && newPasswordInput.length < 6) {
+      setError('A nova senha precisa ter pelo menos 6 caracteres.');
+      return;
+    }
+
     setLoading(true);
     try {
       if (tab === 'login') {
-        const msg = await onLoginEmail(email, password, importGuest);
+        const msg = await onLoginEmail(cleanEmail, password, importGuest);
         if (msg) setInfo(msg);
         else onClose();
       } else if (tab === 'register') {
-        const msg = await onRegisterEmail(email, password, nickname, importGuest);
+        const msg = await onRegisterEmail(cleanEmail, password, cleanNickname, importGuest);
         if (msg) setInfo(msg);
         else onClose();
       } else {
         if (!hasServerResetCode) {
-          const res = await onRecoverPassword(email);
+          const res = await onRecoverPassword(cleanEmail);
           setInfo(res.message);
           if (res.previewResetCode) {
             setHasServerResetCode(true);
             setResetCodeInput(res.previewResetCode);
           }
         } else {
-          await onResetServerPassword(email, resetCodeInput, newPasswordInput);
+          await onResetServerPassword(cleanEmail, resetCodeInput, newPasswordInput);
           setInfo('Senha redefinida! Faça login com a nova senha.');
           setHasServerResetCode(false);
           setTab('login');
@@ -145,6 +175,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {!profile.isGuest ? (
           <div className="mt-4 space-y-4">
+            {info && (
+              <div className="p-3 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-xs text-emerald-200">
+                {info}
+              </div>
+            )}
             <div className="p-4 rounded-2xl bg-emerald-950/40 border border-emerald-500/30">
               <div className="flex items-center gap-2 text-emerald-300 font-semibold text-sm">
                 <UserCheck className="w-4 h-4" />

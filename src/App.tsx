@@ -426,18 +426,24 @@ export default function App() {
     if (localMatch.phase === 'playing') {
       if (localMatch.seats[localMatch.turnSeat]?.isBot) botSeat = localMatch.turnSeat;
     } else if (localMatch.phase === 'truco_pending' && localMatch.pendingTruco) {
-      const resp = localMatch.seats.find(
-        (s) => s.team === localMatch.pendingTruco!.respondingTeam && s.isBot
-      );
-      if (resp) botSeat = resp.seatIndex;
+      const respTeam = localMatch.pendingTruco.respondingTeam;
+      const teamHasHuman = localMatch.seats.some((s) => s.team === respTeam && !s.isBot);
+      if (!teamHasHuman) {
+        const resp = localMatch.seats.find((s) => s.team === respTeam && s.isBot);
+        if (resp) botSeat = resp.seatIndex;
+      }
     } else if (localMatch.phase === 'mao_especial_decision' && localMatch.maoEspecialTeam !== null) {
-      const pending = localMatch.seats.find(
-        (s) =>
-          s.team === localMatch.maoEspecialTeam &&
-          s.isBot &&
-          localMatch.maoEspecialDecisions[s.seatIndex] === null
-      );
-      if (pending) botSeat = pending.seatIndex;
+      const maoTeam = localMatch.maoEspecialTeam;
+      const teamHasHuman = localMatch.seats.some((s) => s.team === maoTeam && !s.isBot);
+      if (!teamHasHuman) {
+        const pending = localMatch.seats.find(
+          (s) =>
+            s.team === maoTeam &&
+            s.isBot &&
+            localMatch.maoEspecialDecisions[s.seatIndex] === null
+        );
+        if (pending) botSeat = pending.seatIndex;
+      }
     }
 
     if (botSeat === null) return;
@@ -938,7 +944,23 @@ export default function App() {
     if (onlineMatch && onlineLobby) {
       multiplayerClient.decideMaoEspecial(onlineLobby.roomCode, decision);
     } else {
-      setLocalMatch((prev) => (prev ? applyMaoEspecialDecision(prev, seatIndex, decision) : prev));
+      setLocalMatch((prev) => {
+        if (!prev) return prev;
+        let next = applyMaoEspecialDecision(prev, seatIndex, decision);
+        const actor = prev.seats[seatIndex];
+        if (decision === 'play' && actor && next.phase === 'mao_especial_decision') {
+          const botPartner = next.seats.find(
+            (s) =>
+              s.team === actor.team &&
+              s.isBot &&
+              next.maoEspecialDecisions[s.seatIndex] === null
+          );
+          if (botPartner) {
+            next = applyMaoEspecialDecision(next, botPartner.seatIndex, 'play');
+          }
+        }
+        return next;
+      });
     }
   };
 
@@ -1015,16 +1037,36 @@ export default function App() {
       const used = (prev.signalsUsedInHand[seatIndex] || 0) + 1;
       const detected = used >= 2 && Math.random() < (used === 2 ? 0.35 : 0.7);
 
-      const newBubbles = [...prev.bubbles.slice(-4)];
+      const labels: Record<SecretSignalType, string> = {
+        zap: 'Sinal: Tenho ZAP (♣)',
+        copas: 'Sinal: Tenho 7 de Copas (♥)',
+        espadilha: 'Sinal: Tenho Espadilha (♠)',
+        ouros: 'Sinal: Tenho 7 de Ouros (♦)',
+        alta: 'Sinal: Tenho Carta Alta (3/2)',
+        fraca: 'Sinal: Mão Fraca',
+      };
+      const newBubbles = [
+        ...prev.bubbles.slice(-4),
+        {
+          id: `sig_${Date.now()}`,
+          seatIndex,
+          senderName: sender.name,
+          text: labels[sig] || 'Sinal enviado',
+          isSignal: true,
+          signalType: sig,
+          targetTeamOnly: sender.team,
+          timestamp: Date.now(),
+        },
+      ];
       if (partner?.isBot) {
         newBubbles.push({
-          id: `sig_bot_${Date.now()}`,
+          id: `sig_bot_${Date.now() + 1}`,
           seatIndex: partner.seatIndex,
           senderName: partner.name,
           text: getPartnerSignalReaction(sig),
           isSignal: true,
           targetTeamOnly: sender.team,
-          timestamp: Date.now(),
+          timestamp: Date.now() + 1,
         });
       }
 

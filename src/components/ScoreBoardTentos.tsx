@@ -9,6 +9,7 @@ interface ScoreBoardTentosProps {
   team0Label?: string;
   team1Label?: string;
   isMaoDeFerro: boolean;
+  activeTeamIndex?: 0 | 1 | null;
 }
 
 const BeanCluster: React.FC<{ count: number; colorClass: string }> = ({ count, colorClass }) => {
@@ -49,6 +50,7 @@ export const ScoreBoardTentos: React.FC<ScoreBoardTentosProps> = ({
   team0Label = 'Nós',
   team1Label = 'Eles',
   isMaoDeFerro,
+  activeTeamIndex = null,
 }) => {
   const threshold = getMaoEspecialThreshold(modality);
   const t0Special = scores[0] >= threshold && scores[1] < threshold;
@@ -57,7 +59,11 @@ export const ScoreBoardTentos: React.FC<ScoreBoardTentosProps> = ({
   return (
     <div className="w-full rounded-2xl bg-black/55 backdrop-blur-md border border-white/10 px-3 py-2 flex items-center justify-between gap-2">
       {/* Team 0 */}
-      <div className="flex-1 min-w-0">
+      <div
+        className={`flex-1 min-w-0 rounded-xl px-1.5 py-0.5 transition-colors ${
+          activeTeamIndex === 0 ? 'bg-emerald-500/15 ring-1 ring-emerald-400/40' : ''
+        }`}
+      >
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold text-emerald-300 truncate">{team0Label}</span>
           <span className="font-mono-tab text-lg font-bold text-white leading-none">{scores[0]}</span>
@@ -83,7 +89,11 @@ export const ScoreBoardTentos: React.FC<ScoreBoardTentosProps> = ({
       </div>
 
       {/* Team 1 */}
-      <div className="flex-1 min-w-0 flex flex-col items-end">
+      <div
+        className={`flex-1 min-w-0 flex flex-col items-end rounded-xl px-1.5 py-0.5 transition-colors ${
+          activeTeamIndex === 1 ? 'bg-rose-500/15 ring-1 ring-rose-400/40' : ''
+        }`}
+      >
         <div className="flex items-center gap-2">
           {t1Special && (
             <span className="text-[10px] font-bold text-amber-300 whitespace-nowrap">

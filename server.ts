@@ -174,9 +174,10 @@ function hashPassword(password: string, salt: string): string {
 }
 
 function verifyPassword(password: string, salt: string, expectedHash: string): boolean {
+  if (!password || !salt || !expectedHash) return false;
   const actual = Buffer.from(hashPassword(password, salt), 'hex');
   const expected = Buffer.from(expectedHash, 'hex');
-  if (actual.length !== expected.length) return false;
+  if (actual.length === 0 || actual.length !== expected.length) return false;
   return crypto.timingSafeEqual(actual, expected);
 }
 
@@ -356,7 +357,7 @@ function sanitizeProfilePayload(
     },
     unlockedThemes: Array.isArray(obj.unlockedThemes) ? obj.unlockedThemes.slice(0, 15) : base.unlockedThemes,
     unlockedBacks: Array.isArray(obj.unlockedBacks) ? obj.unlockedBacks.slice(0, 20) : base.unlockedBacks,
-    unlockedAvatars: Array.isArray(obj.unlockedAvatars) ? obj.unlockedAvatars.slice(0, 30) : base.unlockedAvatars,
+    unlockedAvatars: Array.isArray(obj.unlockedAvatars) ? obj.unlockedAvatars.slice(0, 50) : base.unlockedAvatars,
     unlockedReactions: Array.isArray(obj.unlockedReactions) ? obj.unlockedReactions.slice(0, 30) : base.unlockedReactions,
     exclusiveRanks: Array.isArray(obj.exclusiveRanks) ? obj.exclusiveRanks.slice(0, 20) : [],
     activeExclusiveRank: typeof obj.activeExclusiveRank === 'string' ? obj.activeExclusiveRank.slice(0, 48) : null,
@@ -750,18 +751,28 @@ function scheduleRoomBotIfNeeded(room: RoomRecord) {
   if (match.phase === 'playing') {
     if (match.seats[match.turnSeat]?.isBot) actingBotSeat = match.turnSeat;
   } else if (match.phase === 'truco_pending' && match.pendingTruco) {
-    const botResp = match.seats.find(
-      (s) => s.team === match.pendingTruco!.respondingTeam && s.isBot
+    const respTeam = match.pendingTruco.respondingTeam;
+    const teamHasHuman = match.seats.some(
+      (s) => s.team === respTeam && !s.isBot && s.connected
     );
-    if (botResp) actingBotSeat = botResp.seatIndex;
+    if (!teamHasHuman) {
+      const botResp = match.seats.find((s) => s.team === respTeam && s.isBot);
+      if (botResp) actingBotSeat = botResp.seatIndex;
+    }
   } else if (match.phase === 'mao_especial_decision' && match.maoEspecialTeam !== null) {
-    const botMao = match.seats.find(
-      (s) =>
-        s.team === match.maoEspecialTeam &&
-        s.isBot &&
-        match.maoEspecialDecisions[s.seatIndex] === null
+    const maoTeam = match.maoEspecialTeam;
+    const teamHasHuman = match.seats.some(
+      (s) => s.team === maoTeam && !s.isBot && s.connected
     );
-    if (botMao) actingBotSeat = botMao.seatIndex;
+    if (!teamHasHuman) {
+      const botMao = match.seats.find(
+        (s) =>
+          s.team === maoTeam &&
+          s.isBot &&
+          match.maoEspecialDecisions[s.seatIndex] === null
+      );
+      if (botMao) actingBotSeat = botMao.seatIndex;
+    }
   }
 
   if (actingBotSeat === null) return;
@@ -921,11 +932,15 @@ async function startServer() {
       return res.status(400).json({ error: 'E-mail e senha são obrigatórios.' });
     }
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail.includes('@') || cleanEmail.length > 160) {
-      return res.status(400).json({ error: 'E-mail inválido.' });
+    const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+    if (!emailValid || cleanEmail.length > 160) {
+      return res.status(400).json({ error: 'Digite um endereço de e-mail válido.' });
     }
     if (password.length < 6 || password.length > 128) {
       return res.status(400).json({ error: 'A senha deve ter pelo menos 6 caracteres.' });
+    }
+    if (typeof nickname === 'string' && nickname.trim().length > 0 && nickname.trim().length < 2) {
+      return res.status(400).json({ error: 'O apelido precisa ter pelo menos 2 caracteres.' });
     }
     if (accountsByEmail.has(cleanEmail)) {
       return res.status(409).json({ error: 'Já existe uma conta cadastrada com este e-mail.' });
@@ -1017,24 +1032,39 @@ async function startServer() {
     return res.json({ ok: true });
   });
 
-  app.get('/api/profile', (req, res) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyToken(token);
+  app.get('/api/profile', async (req, res) => {
+    const verified = await verifyCallerIdentity(req.headers.authorization);
     if (!verified) return res.status(401).json({ error: 'Não autenticado.' });
-    const account = accountsByEmail.get(verified.email);
+    const cleanEmail = verified.email.trim().toLowerCase();
+    const account = accountsByEmail.get(cleanEmail);
     if (!account) return res.status(404).json({ error: 'Conta não encontrada.' });
+    account.profile = sanitizeProfilePayload(account.profile, account.uid, account.email, account.profile);
     return res.json({ profile: account.profile });
   });
 
-  app.put('/api/profile', (req, res) => {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyToken(token);
+  app.put('/api/profile', async (req, res) => {
+    const verified = await verifyCallerIdentity(req.headers.authorization);
     if (!verified) return res.status(401).json({ error: 'Não autenticado.' });
-    const account = accountsByEmail.get(verified.email);
-    if (!account) return res.status(404).json({ error: 'Conta não encontrada.' });
-    account.profile = sanitizeProfilePayload(req.body?.profile, account.uid, account.email, account.profile);
+    const cleanEmail = verified.email.trim().toLowerCase();
+    let account = accountsByEmail.get(cleanEmail);
+    if (!account) {
+      account = {
+        uid: verified.uid,
+        email: cleanEmail,
+        passwordHash: '',
+        salt: '',
+        createdAt: Date.now(),
+        profile: sanitizeProfilePayload(req.body?.profile, verified.uid, cleanEmail),
+      };
+      accountsByEmail.set(cleanEmail, account);
+    } else {
+      account.profile = sanitizeProfilePayload(
+        req.body?.profile,
+        account.uid,
+        account.email,
+        account.profile
+      );
+    }
     saveAccounts();
     return res.json({ profile: account.profile });
   });
@@ -1828,6 +1858,17 @@ async function startServer() {
           const d = msg.decision;
           if (d === 'play' || d === 'fold') {
             room.match = applyMaoEspecialDecision(room.match, actorSeat.seatIndex, d);
+            if (d === 'play' && room.match.phase === 'mao_especial_decision') {
+              const botPartner = room.match.seats.find(
+                (s) =>
+                  s.team === actorSeat.team &&
+                  s.isBot &&
+                  room.match!.maoEspecialDecisions[s.seatIndex] === null
+              );
+              if (botPartner) {
+                room.match = applyMaoEspecialDecision(room.match, botPartner.seatIndex, 'play');
+              }
+            }
             broadcastRoom(room);
             scheduleRoomBotIfNeeded(room);
           }

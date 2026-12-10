@@ -142,6 +142,8 @@ export interface MatchState {
   vira: Card | null;
   currentTrickIndex: number;
   trickCards: PlayedCard[];
+  lastTrickCards?: PlayedCard[];
+  lastTrickWinner?: 0 | 1 | 'tie' | null;
   trickWinners: (0 | 1 | 'tie')[];
   trickStarterSeat: number;
   handStake: number;
