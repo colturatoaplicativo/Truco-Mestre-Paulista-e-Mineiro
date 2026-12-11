@@ -3,6 +3,7 @@ import {
   canSeatCallTruco,
   getCardPower,
   getNextTrucoValue,
+  getPartnerSeat,
   isManilha,
 } from './trucoRules.ts';
 
@@ -173,9 +174,20 @@ export function decideBotAction(
         ...seat.hand.map((c) => getCardPower(c, state.rules.modality, state.vira))
       );
       const alreadyWonFirst = state.trickWinners[0] === seat.team;
+      const partnerIdx = getPartnerSeat(botSeatIndex, state.rules.format);
+      const partnerSignaledStrong =
+        partnerIdx !== null &&
+        state.bubbles.some(
+          (b) =>
+            b.isSignal &&
+            b.seatIndex === partnerIdx &&
+            b.targetTeamOnly === seat.team &&
+            b.signalType !== 'fraca'
+        );
 
-      const strongCall = manilhasCount >= 1 || (alreadyWonFirst && maxPower >= 9);
-      const isAlreadyRaised = state.handStake > (state.rules.modality === 'paulista' ? 1 : 2);
+      const strongCall =
+        manilhasCount >= 1 || (alreadyWonFirst && maxPower >= 9) || partnerSignaledStrong;
+      const isAlreadyRaised = state.handStake > 1;
       const bluffChance = isAlreadyRaised
         ? diff === 'blefeiro'
           ? 0.08
@@ -185,7 +197,11 @@ export function decideBotAction(
         : diff === 'experiente'
         ? 0.1
         : 0.04;
-      const callChance = isAlreadyRaised
+      const callChance = partnerSignaledStrong
+        ? isAlreadyRaised
+          ? 0.5
+          : 0.82
+        : isAlreadyRaised
         ? manilhasCount >= 2 || (manilhasCount >= 1 && alreadyWonFirst)
           ? 0.35
           : 0.12

@@ -66,7 +66,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
     setFeedback(
       action === 'raise'
         ? 'Coragem de mesa! Com manilha e um 3, pedir 6 pressiona o adversário!'
-        : 'Aceito com segurança! Agora a mão vale 4 tentos.'
+        : 'Aceito com segurança! Agora a mão vale 3 tentos.'
     );
     setTimeout(() => {
       setFeedback('');
@@ -157,7 +157,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
             </p>
             <div className="p-3 rounded-2xl bg-black/45 border border-amber-400/50 space-y-2.5 text-center">
               <div className="font-display text-xl font-extrabold text-amber-400">TRUCO!</div>
-              <div className="text-[11px] text-stone-300">Zé da Vila pediu 4 tentos · Truco Mineiro</div>
+              <div className="text-[11px] text-stone-300">Zé da Vila pediu 3 tentos · Truco Mineiro</div>
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
@@ -239,7 +239,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
                 <strong className="text-emerald-300">Truco Paulista:</strong> A manilha muda toda mão conforme o Vira. Apostas: 1 → 3 → 6 → 9 → 12.
               </div>
               <div>
-                <strong className="text-amber-300">Truco Mineiro:</strong> Manilhas fixas (4♣ Zap, 7♥ Copas, A♠ Espadilha, 7♦ Ouros). Apostas: 2 → 4 → 6 → 10 → 12.
+                <strong className="text-amber-300">Truco Mineiro:</strong> Manilhas fixas (4♣ Zap, 7♥ Copas, A♠ Espadilha, 7♦ Ouros). Apostas: 1 → 3 → 6 → 9 → 12.
               </div>
               <div>
                 <strong className="text-stone-100">Dica extra:</strong> No 2v2 você pode usar <strong>Sinais</strong> secretos para seu parceiro!

@@ -43,7 +43,7 @@ interface ProUpgradeModalProps {
 }
 
 const PRO_BENEFITS = [
-  'Zero anúncios e experiência 100% limpa entre partidas',
+  'Zero anúncios + Passe VIP da Temporada 1 incluso grátis',
   'Salas privadas customizadas (nome, senha e regras para a turma)',
   'Mesas e baralhos PRO + efeitos extras ao pedir Truco',
   'Histórico de até 50 partidas, stats por dupla/blefe e cartão WhatsApp',
@@ -206,26 +206,28 @@ export const ProUpgradeModal: React.FC<ProUpgradeModalProps> = ({
           </button>
         </div>
 
-        {/* Promo Price Banner */}
-        <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-500/20 via-amber-900/15 to-black/50 border border-amber-400/45 flex items-center justify-between gap-3">
-          <div>
-            <span className="inline-block px-2 py-0.5 rounded bg-amber-400 text-stone-950 text-[10px] font-extrabold uppercase tracking-wide">
-              Aproveite esta oferta
-            </span>
-            <div className="mt-1.5 flex items-baseline gap-2">
-              <span className="text-xs text-stone-400 line-through font-mono-tab">
-                R$ {PRO_ORIGINAL_PRICE_BRL}
+        {/* Promo Price Banner (only when not PRO/Creator) */}
+        {!isPro && (
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-500/20 via-amber-900/15 to-black/50 border border-amber-400/45 flex items-center justify-between gap-3">
+            <div>
+              <span className="inline-block px-2 py-0.5 rounded bg-amber-400 text-stone-950 text-[10px] font-extrabold uppercase tracking-wide">
+                Aproveite esta oferta
               </span>
-              <span className="font-display text-2xl sm:text-3xl font-extrabold text-amber-300 font-mono-tab">
-                R$ {PRO_PROMO_PRICE_BRL}
-              </span>
+              <div className="mt-1.5 flex items-baseline gap-2">
+                <span className="text-xs text-stone-400 line-through font-mono-tab">
+                  R$ {PRO_ORIGINAL_PRICE_BRL}
+                </span>
+                <span className="font-display text-2xl sm:text-3xl font-extrabold text-amber-300 font-mono-tab">
+                  R$ {PRO_PROMO_PRICE_BRL}
+                </span>
+              </div>
+              <div className="text-[11px] text-emerald-300 font-semibold">
+                Vitalício: novos benefícios futuros entram direto na conta
+              </div>
             </div>
-            <div className="text-[11px] text-emerald-300 font-semibold">
-              Vitalício: novos benefícios futuros entram direto na conta
-            </div>
+            <Crown className="w-10 h-10 text-amber-400/80 shrink-0" />
           </div>
-          <Crown className="w-10 h-10 text-amber-400/80 shrink-0" />
-        </div>
+        )}
 
         {/* Benefits */}
         <div className="p-3.5 rounded-2xl bg-black/35 border border-white/10 space-y-2">
@@ -255,7 +257,7 @@ export const ProUpgradeModal: React.FC<ProUpgradeModalProps> = ({
             </div>
             <p className="text-xs text-stone-300 leading-relaxed">
               {isCreator
-                ? 'Conta do Criador reconhecida automaticamente com todos os recursos PRO Vitalício e Edição do Criador liberados.'
+                ? 'Conta do Criador reconhecida automaticamente com acesso ilimitado e gratuito a todos os recursos PRO Vitalício, itens da Loja, brindes na mesa, Passe VIP e Edição do Criador.'
                 : `Conta ${profile.email} com acesso PRO Vitalício ativo. Qualquer novo recurso ou benefício PRO adicionado em atualizações futuras será liberado automaticamente para você.`}
             </p>
           </div>

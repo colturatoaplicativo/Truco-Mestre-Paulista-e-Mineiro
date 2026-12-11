@@ -11,6 +11,7 @@ import {
   ProPendingRequestItem,
   SecretSignalType,
   SocialUserDirectoryItem,
+  StorePixRequestItem,
 } from '../types/truco.ts';
 
 export type MultiplayerEvent =
@@ -43,7 +44,14 @@ export type MultiplayerEvent =
       exclusiveRank: string;
     }
   | { type: 'creator_pro_request'; request: ProPendingRequestItem }
-  | { type: 'pro_status_changed'; isPro: boolean; proActivatedAt: number | null };
+  | { type: 'pro_status_changed'; isPro: boolean; proActivatedAt: number | null }
+  | { type: 'creator_store_request'; request: StorePixRequestItem }
+  | {
+      type: 'store_grant_available';
+      packageName: string;
+      coinsAmount: number;
+      grantSeasonVip: boolean;
+    };
 
 class MultiplayerClient {
   private ws: WebSocket | null = null;
@@ -227,6 +235,10 @@ class MultiplayerClient {
 
   public sendReaction(roomCode: string, reactionId: string, emoji: string, label: string) {
     this.send({ type: 'send_reaction', roomCode, reactionId, emoji, label });
+  }
+
+  public sendTableGift(roomCode: string, giftId: string, targetSeat: number) {
+    this.send({ type: 'send_table_gift', roomCode, giftId, targetSeat });
   }
 
   public requestRematch(roomCode: string) {

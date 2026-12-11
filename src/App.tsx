@@ -17,6 +17,7 @@ import {
   SecretSignalType,
   ShopItem,
   SocialUserDirectoryItem,
+  StorePackageId,
   TableThemeId,
   TournamentState,
   TrucoImpactEvent,
@@ -46,14 +47,20 @@ import {
   getDailyCheckInStatus,
   getRankForXp,
   getTodayDateKey,
+  isCreatorAccount,
   isCreatorEmail,
   isProAccount,
+  mergeCreatorExclusiveRanks,
+  normalizeSeasonPass,
+  SEASON_PASS_TIERS,
   SHARE_REWARD_COINS,
   SHARE_REWARD_MAX_COUNT,
+  TABLE_GIFTS,
 } from './engine/progression.ts';
 import {
   completeServerResetPassword,
   creatorListProRequests,
+  creatorListStoreRequests,
   getCurrentAuthToken,
   loginWithEmail,
   loginWithGoogle,
@@ -61,8 +68,10 @@ import {
   persistProfile,
   recoverPassword,
   redeemProCode,
+  redeemStoreCode,
   registerWithEmail,
   requestProActivation,
+  requestStorePixActivation,
   subscribeFirebaseAuth,
   syncServerProStatus,
 } from './services/accountService.ts';
@@ -74,6 +83,7 @@ import { TrucoTable } from './components/TrucoTable.tsx';
 import { LobbyView } from './components/LobbyView.tsx';
 import { AuthModal, RulesModal } from './components/ModalsAndTabs.tsx';
 import { ProUpgradeModal } from './components/ProUpgradeModal.tsx';
+import { StorePixModal } from './components/StorePixModal.tsx';
 import { TrucoImpactOverlay } from './components/TrucoImpactOverlay.tsx';
 import { InteractiveTutorialModal } from './components/InteractiveTutorialModal.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -125,6 +135,7 @@ export default function App() {
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [showTutorialModal, setShowTutorialModal] = useState(false);
   const [showProModal, setShowProModal] = useState(false);
+  const [storePixPkg, setStorePixPkg] = useState<StorePackageId | null>(null);
   const [roomPasswordPrompt, setRoomPasswordPrompt] = useState<{
     roomCode: string;
     roomName: string;
@@ -149,9 +160,12 @@ export default function App() {
     subtitle: string;
     notification?: FriendNotification;
     isCreatorProRequest?: boolean;
+    isCreatorStoreRequest?: boolean;
   } | null>(null);
   const [pendingProCount, setPendingProCount] = useState(0);
+  const [pendingStoreCount, setPendingStoreCount] = useState(0);
   const [proRequestsRefreshKey, setProRequestsRefreshKey] = useState(0);
+  const [storeRequestsRefreshKey, setStoreRequestsRefreshKey] = useState(0);
   const [openCreatorPanelTrigger, setOpenCreatorPanelTrigger] = useState(0);
   const [testImpact, setTestImpact] = useState<TrucoImpactEvent | null>(null);
   const [testShake, setTestShake] = useState(false);
@@ -161,6 +175,8 @@ export default function App() {
   const profileRef = useRef(profile);
   profileRef.current = profile;
   const recordedMatchIdsRef = useRef<Set<string>>(new Set());
+  const claimedBonusMatchIdsRef = useRef<Set<string>>(new Set());
+  const [, setMatchBonusTick] = useState(0);
   const localChatAtRef = useRef<number>(0);
 
   const updateProfileAndSave = useCallback((updater: (prev: UserProfileState) => UserProfileState) => {
@@ -174,6 +190,13 @@ export default function App() {
       if (next.missionsDate !== today) {
         next.missionsDate = today;
         next.missions = generateDailyMissions(today);
+      }
+      if (isCreatorAccount(next)) {
+        next.isPro = true;
+        next.proActivatedAt = next.proActivatedAt || Date.now();
+        next.proPendingReceipt = null;
+        next.exclusiveRanks = mergeCreatorExclusiveRanks(next.exclusiveRanks, true);
+        next.seasonPass = normalizeSeasonPass(next.seasonPass, true);
       }
       const unlocks = computeUnlocksForProfile(next);
       next.unlockedThemes = unlocks.unlockedThemes;
@@ -235,6 +258,7 @@ export default function App() {
   useEffect(() => {
     if (!isCreator) {
       setPendingProCount(0);
+      setPendingStoreCount(0);
       return;
     }
     let cancelled = false;
@@ -245,10 +269,17 @@ export default function App() {
         }
       })
       .catch(() => {});
+    creatorListStoreRequests()
+      .then((list) => {
+        if (!cancelled) {
+          setPendingStoreCount(list.filter((r) => r.status === 'pending').length);
+        }
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [isCreator, profile.email, proRequestsRefreshKey]);
+  }, [isCreator, profile.email, proRequestsRefreshKey, storeRequestsRefreshKey]);
 
   // Keep Social Presence & Authenticated WS session synced whenever identity or display settings change
   useEffect(() => {
@@ -301,7 +332,11 @@ export default function App() {
         multiplayerClient.listOnlineTournaments();
         if (!profileRef.current.isGuest) {
           void syncServerProStatus(profileRef.current).then((synced) => {
-            if (synced.isPro && !profileRef.current.isPro) {
+            if (
+              synced.isPro !== profileRef.current.isPro ||
+              synced.coins !== profileRef.current.coins ||
+              synced.seasonPass?.vipActive !== profileRef.current.seasonPass?.vipActive
+            ) {
               setProfile(synced);
             }
           });
@@ -396,6 +431,25 @@ export default function App() {
           title: '⚡ Novo Pix PRO Recebido!',
           subtitle: `${ev.request.nickname} (${ev.request.email}) enviou os dados do cadastro (${ev.request.receiptRef}).`,
           isCreatorProRequest: true,
+        });
+      } else if (ev.type === 'creator_store_request') {
+        soundEngine.playNotificationPop();
+        setStoreRequestsRefreshKey((k) => k + 1);
+        setLiveToast({
+          id: `csr_${ev.request.id}_${Date.now()}`,
+          title: '🪙 Novo Pix da Loja Recebido!',
+          subtitle: `${ev.request.nickname} pediu "${ev.request.packageName}" (R$ ${ev.request.priceBrl}).`,
+          isCreatorStoreRequest: true,
+        });
+      } else if (ev.type === 'store_grant_available') {
+        void syncServerProStatus(profileRef.current).then((synced) => {
+          soundEngine.playVictory();
+          setProfile(synced);
+          setLiveToast({
+            id: `store_ok_${Date.now()}`,
+            title: '🎁 Pedido da Loja Liberado!',
+            subtitle: `${ev.packageName} creditado automaticamente na sua conta!`,
+          });
         });
       } else if (ev.type === 'pro_status_changed' && ev.isPro) {
         void syncServerProStatus(profileRef.current).then((synced) => {
@@ -604,7 +658,7 @@ export default function App() {
     const mod = activeMatch.rules.modality;
 
     const trucosWonInMatch = activeMatch.history.filter(
-      (h) => h.winningTeam === myTeam && h.trucoLevel > (mod === 'paulista' ? 1 : 2)
+      (h) => h.winningTeam === myTeam && h.trucoLevel > 1
     ).length;
     const bluffsInMatch = activeMatch.history.filter(
       (h) => h.winningTeam === myTeam && h.blefeAprovado
@@ -614,7 +668,7 @@ export default function App() {
     ).length;
 
     const trucoCallsLostInMatch = activeMatch.history.filter(
-      (h) => h.winningTeam !== myTeam && h.trucoLevel > (mod === 'paulista' ? 1 : 2)
+      (h) => h.winningTeam !== myTeam && h.trucoLevel > 1
     ).length;
     const partnerIdx = getPartnerSeat(mySeat.seatIndex, activeMatch.rules.format);
     const partnerSeat = partnerIdx !== null ? activeMatch.seats[partnerIdx] : null;
@@ -647,6 +701,16 @@ export default function App() {
         earnedXp += 35;
         earnedCoins += 25;
       }
+      if (isProAccount(prev)) {
+        earnedCoins += Math.round(earnedCoins * 0.25);
+      }
+
+      const seasonXpEarned = won ? 45 : 20;
+      const curSeason = normalizeSeasonPass(prev.seasonPass, isProAccount(prev));
+      const nextSeasonPass = {
+        ...curSeason,
+        xp: curSeason.xp + seasonXpEarned,
+      };
 
       const achSet = new Set(prev.achievements);
       if (nextStats.geral.wins >= 1) achSet.add('first_win');
@@ -715,6 +779,7 @@ export default function App() {
         stats: nextStats,
         matchHistory: nextHistory,
         proStats: nextProStats,
+        seasonPass: nextSeasonPass,
         achievements: Array.from(achSet),
         missions: nextMissions,
       };
@@ -1211,25 +1276,27 @@ export default function App() {
 
   const handlePurchaseShopItem = (item: ShopItem) => {
     updateProfileAndSave((prev) => {
-      if (prev.coins < item.priceCoins) return prev;
+      const creator = isCreatorAccount(prev);
+      if (!creator && prev.coins < item.priceCoins) return prev;
+      const nextCoins = creator ? prev.coins : prev.coins - item.priceCoins;
       if (item.category === 'avatar') {
-        if (prev.unlockedAvatars.includes(item.id)) return prev;
+        if (!creator && prev.unlockedAvatars.includes(item.id)) return prev;
         soundEngine.playCoinPurchase();
         return {
           ...prev,
-          coins: prev.coins - item.priceCoins,
-          unlockedAvatars: [...prev.unlockedAvatars, item.id],
+          coins: nextCoins,
+          unlockedAvatars: Array.from(new Set([...prev.unlockedAvatars, item.id])),
           settings: { ...prev.settings, avatarId: item.id },
         };
       }
       if (item.category === 'card_back') {
         const backId = item.id as CardBackId;
-        if (prev.unlockedBacks.includes(backId)) return prev;
+        if (!creator && prev.unlockedBacks.includes(backId)) return prev;
         soundEngine.playCoinPurchase();
         return {
           ...prev,
-          coins: prev.coins - item.priceCoins,
-          unlockedBacks: [...prev.unlockedBacks, backId],
+          coins: nextCoins,
+          unlockedBacks: Array.from(new Set([...prev.unlockedBacks, backId])),
           settings: { ...prev.settings, cardBack: backId },
         };
       }
@@ -1237,7 +1304,7 @@ export default function App() {
       soundEngine.playCoinPurchase();
       return {
         ...prev,
-        coins: prev.coins - item.priceCoins,
+        coins: nextCoins,
         unlockedReactions: [...prev.unlockedReactions, item.id],
       };
     });
@@ -1269,15 +1336,148 @@ export default function App() {
     updateProfileAndSave((prev) => {
       const cur = getDailyCheckInStatus(prev);
       if (cur.claimedToday) return prev;
+      const curSeason = normalizeSeasonPass(prev.seasonPass, isProAccount(prev));
       return {
         ...prev,
         coins: prev.coins + cur.nextReward.coins,
         xp: prev.xp + cur.nextReward.xp,
         dailyCheckInStreak: cur.nextDayIndex,
         lastCheckInDate: todayKey,
+        seasonPass: {
+          ...curSeason,
+          xp: curSeason.xp + 20,
+        },
       };
     });
     return { coins: reward.coins, xp: reward.xp, day: status.nextDayIndex };
+  };
+
+  const handleClaimSeasonTier = (tierNum: number, track: 'free' | 'vip') => {
+    const tierDef = SEASON_PASS_TIERS.find((t) => t.tier === tierNum);
+    if (!tierDef) return;
+    soundEngine.playCoinPurchase();
+    updateProfileAndSave((prev) => {
+      const creator = isCreatorAccount(prev);
+      const isProUser = isProAccount(prev);
+      const season = normalizeSeasonPass(prev.seasonPass, isProUser);
+      if (!creator && season.xp < tierDef.xpRequired) return prev;
+      if (track === 'vip' && !season.vipActive && !creator) return prev;
+      const claimedList = track === 'free' ? season.claimedFreeTiers : season.claimedVipTiers;
+      if (claimedList.includes(tierNum)) return prev;
+
+      const reward = track === 'free' ? tierDef.freeReward : tierDef.vipReward;
+      let nextCoins = prev.coins + (reward.coins || 0);
+      let nextAvatars = prev.unlockedAvatars;
+      let nextReactions = prev.unlockedReactions;
+      let nextRanks = prev.exclusiveRanks;
+      let nextActiveRank = prev.activeExclusiveRank;
+
+      if (reward.kind === 'avatar' && reward.itemId && !nextAvatars.includes(reward.itemId)) {
+        nextAvatars = [...nextAvatars, reward.itemId];
+      } else if (
+        reward.kind === 'reaction' &&
+        reward.itemId &&
+        !nextReactions.includes(reward.itemId)
+      ) {
+        nextReactions = [...nextReactions, reward.itemId];
+      } else if (reward.kind === 'rank' && reward.itemId) {
+        if (!nextRanks.includes(reward.itemId)) {
+          nextRanks = [...nextRanks, reward.itemId];
+        }
+        nextActiveRank = nextActiveRank || reward.itemId;
+      }
+
+      return {
+        ...prev,
+        coins: nextCoins,
+        unlockedAvatars: nextAvatars,
+        unlockedReactions: nextReactions,
+        exclusiveRanks: nextRanks,
+        activeExclusiveRank: nextActiveRank,
+        seasonPass: {
+          ...season,
+          claimedFreeTiers:
+            track === 'free' ? [...season.claimedFreeTiers, tierNum] : season.claimedFreeTiers,
+          claimedVipTiers:
+            track === 'vip' ? [...season.claimedVipTiers, tierNum] : season.claimedVipTiers,
+        },
+      };
+    });
+  };
+
+  const handleSendTableGift = (fromSeat: number, targetSeat: number, giftId: string): boolean => {
+    const gift = TABLE_GIFTS.find((g) => g.id === giftId);
+    if (!gift) return false;
+    const creator = isCreatorAccount(profileRef.current);
+    if (!creator && profileRef.current.coins < gift.priceCoins) return false;
+
+    soundEngine.playCoinPurchase();
+    if (!creator) {
+      updateProfileAndSave((prev) => {
+        if (isCreatorAccount(prev)) return prev;
+        if (prev.coins < gift.priceCoins) return prev;
+        return { ...prev, coins: prev.coins - gift.priceCoins };
+      });
+    }
+
+    if (onlineMatch && onlineLobby) {
+      multiplayerClient.sendTableGift(onlineLobby.roomCode, gift.id, targetSeat);
+      return true;
+    }
+
+    setLocalMatch((prev) => {
+      if (!prev) return prev;
+      const sender = prev.seats[fromSeat];
+      const target = prev.seats[targetSeat];
+      if (!sender || !target) return prev;
+      const nextBubbles = [...prev.bubbles.slice(-4)];
+      if (target.isBot) {
+        nextBubbles.push({
+          id: `gift_bot_${Date.now()}`,
+          seatIndex: target.seatIndex,
+          senderName: target.name,
+          text:
+            target.team === sender.team
+              ? `Valeu pelo ${gift.name}, parceiro! Agora o Zap desce!`
+              : `Opa! Obrigado pelo ${gift.name}, mas vou trucar mesmo assim!`,
+          timestamp: Date.now(),
+        });
+      }
+      return {
+        ...prev,
+        gifts: [
+          ...(prev.gifts || []).slice(-4),
+          {
+            id: `gift_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            fromSeat,
+            fromName: sender.name,
+            targetSeat,
+            targetName: target.name,
+            giftId: gift.id,
+            emoji: gift.emoji,
+            name: gift.name,
+            message: gift.message,
+            timestamp: Date.now(),
+          },
+        ],
+        bubbles: nextBubbles,
+      };
+    });
+    return true;
+  };
+
+  const handleClaimMatchBonus = () => {
+    if (!activeMatch || activeMatch.phase !== 'match_over') return;
+    if (isProAccount(profileRef.current)) return;
+    const bonusKey = `${activeMatch.matchId}_g${activeMatch.series?.gameNumber || 1}`;
+    if (claimedBonusMatchIdsRef.current.has(bonusKey)) return;
+    claimedBonusMatchIdsRef.current.add(bonusKey);
+    setMatchBonusTick((n) => n + 1);
+    soundEngine.playCoinPurchase();
+    updateProfileAndSave((prev) => ({
+      ...prev,
+      coins: prev.coins + 25,
+    }));
   };
 
   const handleNextSeriesGame = () => {
@@ -1308,7 +1508,7 @@ export default function App() {
       id: `creator_test_${Date.now()}`,
       callerSeat: 0,
       callerName: profile.settings.nickname,
-      targetValue: rules.modality === 'paulista' ? 3 : 4,
+      targetValue: 3,
       label: 'TRUCO!',
       isProEffect: true,
     };
@@ -1341,7 +1541,7 @@ export default function App() {
   ) => {
     if (!isCreator) return;
     soundEngine.unlock();
-    const threshold = rules.modality === 'paulista' ? 11 : 10;
+    const threshold = 11;
     const targetScores: [number, number] =
       preset === 'mao_ferro'
         ? [threshold, threshold]
@@ -1508,7 +1708,7 @@ export default function App() {
                 </div>
               )}
 
-            {liveToast.isCreatorProRequest && (
+            {(liveToast.isCreatorProRequest || liveToast.isCreatorStoreRequest) && (
               <div className="flex items-center gap-2 pl-6">
                 <button
                   type="button"
@@ -1519,7 +1719,9 @@ export default function App() {
                   }}
                   className="min-h-[36px] px-3 rounded-xl bg-amber-400 text-stone-950 text-xs font-extrabold"
                 >
-                  Abrir Liberação PRO
+                  {liveToast.isCreatorStoreRequest
+                    ? 'Abrir Liberação Loja'
+                    : 'Abrir Liberação PRO'}
                 </button>
               </div>
             )}
@@ -1532,7 +1734,9 @@ export default function App() {
             viewerPlayerId={effectivePlayerId}
             settings={profile.settings}
             unlockedReactions={profile.unlockedReactions}
+            viewerCoins={profile.coins}
             isProViewer={isPro}
+            isCreatorViewer={isCreator}
             onOpenProModal={() => setShowProModal(true)}
             onToggleMute={() =>
               updateProfileAndSave((p) => ({
@@ -1551,6 +1755,11 @@ export default function App() {
             onSendQuickPhrase={handleSendPhrase}
             onSendSecretSignal={handleSendSignal}
             onSendReaction={handleSendReaction}
+            onSendTableGift={handleSendTableGift}
+            matchBonusClaimed={claimedBonusMatchIdsRef.current.has(
+              `${activeMatch.matchId}_g${activeMatch.series?.gameNumber || 1}`
+            )}
+            onClaimMatchBonus={handleClaimMatchBonus}
             onRematch={() => {
               if (onlineMatch && onlineLobby) {
                 multiplayerClient.requestRematch(onlineLobby.roomCode);
@@ -1768,11 +1977,18 @@ export default function App() {
             onCreatorTestScorePreset={handleCreatorTestScorePreset}
             onCreatorToggleModality={handleCreatorToggleModality}
             onClaimShareReward={handleClaimShareReward}
+            onOpenStorePackage={(pkgId) => setStorePixPkg(pkgId)}
+            onClaimSeasonTier={handleClaimSeasonTier}
             pendingProCount={pendingProCount}
+            pendingStoreCount={pendingStoreCount}
             proRequestsRefreshKey={proRequestsRefreshKey}
+            storeRequestsRefreshKey={storeRequestsRefreshKey}
             openCreatorPanelTrigger={openCreatorPanelTrigger}
             onCreatorRequestsUpdated={(reqs) =>
               setPendingProCount(reqs.filter((r) => r.status === 'pending').length)
+            }
+            onCreatorStoreRequestsUpdated={(reqs) =>
+              setPendingStoreCount(reqs.filter((r) => r.status === 'pending').length)
             }
           />
         )}
@@ -1844,6 +2060,41 @@ export default function App() {
               proActivatedAt: res.proActivatedAt || Date.now(),
               proPendingReceipt: null,
             }));
+          }}
+        />
+
+        <StorePixModal
+          open={storePixPkg !== null}
+          packageId={storePixPkg || 'coins_1000'}
+          profile={profile}
+          onClose={() => setStorePixPkg(null)}
+          onOpenAuth={() => setShowAuthModal(true)}
+          onSelectPackage={(pkgId) => setStorePixPkg(pkgId)}
+          onRequestPix={async (packageId, receiptRef) => {
+            return requestStorePixActivation(
+              packageId,
+              receiptRef,
+              profile.settings.nickname
+            );
+          }}
+          onRedeemCode={async (code) => {
+            const res = await redeemStoreCode(code);
+            soundEngine.playVictory();
+            updateProfileAndSave((prev) => {
+              const season = normalizeSeasonPass(
+                prev.seasonPass,
+                isProAccount(prev) || res.grantedSeasonVip
+              );
+              return {
+                ...prev,
+                coins: prev.coins + (res.grantedCoins || 0),
+                seasonPass: {
+                  ...season,
+                  vipActive: season.vipActive || res.grantedSeasonVip,
+                },
+              };
+            });
+            return res;
           }}
         />
 

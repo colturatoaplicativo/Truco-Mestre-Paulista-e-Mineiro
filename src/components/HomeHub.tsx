@@ -37,11 +37,21 @@ import {
   SeriesMode,
   ShopItem,
   SocialUserDirectoryItem,
+  StorePackageId,
+  StorePixRequestItem,
   TableThemeId,
   TournamentState,
   UserProfileState,
 } from '../types/truco.ts';
-import { AVATAR_OPTIONS, getRankForXp, isCreatorEmail, isProAccount } from '../engine/progression.ts';
+import {
+  AVATAR_OPTIONS,
+  getRankForXp,
+  isCreatorEmail,
+  isProAccount,
+  normalizeSeasonPass,
+  SEASON_PASS_TIERS,
+  SEASON_PASS_TITLE,
+} from '../engine/progression.ts';
 import { MissionsTab, SettingsTab, StatsTab } from './ModalsAndTabs.tsx';
 import { ShopView } from './ShopView.tsx';
 import { OnlineTournamentView } from './OnlineTournamentView.tsx';
@@ -125,10 +135,15 @@ interface HomeHubProps {
   onCreatorTestScorePreset: (preset: 'mao_especial' | 'mao_ferro' | 'custom', scores?: [number, number]) => void;
   onCreatorToggleModality: () => void;
   onClaimShareReward: () => boolean;
+  onOpenStorePackage?: (pkgId: StorePackageId) => void;
+  onClaimSeasonTier?: (tier: number, track: 'free' | 'vip') => void;
   pendingProCount?: number;
+  pendingStoreCount?: number;
   proRequestsRefreshKey?: number;
+  storeRequestsRefreshKey?: number;
   openCreatorPanelTrigger?: number;
   onCreatorRequestsUpdated?: (requests: ProPendingRequestItem[]) => void;
+  onCreatorStoreRequestsUpdated?: (requests: StorePixRequestItem[]) => void;
 }
 
 export const HomeHub: React.FC<HomeHubProps> = ({
@@ -193,10 +208,15 @@ export const HomeHub: React.FC<HomeHubProps> = ({
   onCreatorTestScorePreset,
   onCreatorToggleModality,
   onClaimShareReward,
+  onOpenStorePackage,
+  onClaimSeasonTier,
   pendingProCount = 0,
+  pendingStoreCount = 0,
   proRequestsRefreshKey = 0,
+  storeRequestsRefreshKey = 0,
   openCreatorPanelTrigger = 0,
   onCreatorRequestsUpdated,
+  onCreatorStoreRequestsUpdated,
 }) => {
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [showCustomRoomBox, setShowCustomRoomBox] = useState(false);
@@ -215,6 +235,10 @@ export const HomeHub: React.FC<HomeHubProps> = ({
 
   const isCreator = !profile.isGuest && isCreatorEmail(profile.email);
   const isPro = isProAccount(profile);
+  const totalPendingCreatorCount = pendingProCount + pendingStoreCount;
+  const seasonState = normalizeSeasonPass(profile.seasonPass, isPro);
+  const seasonMaxXp = SEASON_PASS_TIERS[SEASON_PASS_TIERS.length - 1]?.xpRequired || 920;
+  const seasonTierCount = SEASON_PASS_TIERS.filter((t) => seasonState.xp >= t.xpRequired).length;
   const rank = getRankForXp(profile.xp);
   const displayedRank = profile.activeExclusiveRank || rank.current.title;
   const avatar = AVATAR_OPTIONS.find((a) => a.id === profile.settings.avatarId)?.symbol || '♣️';
@@ -258,10 +282,11 @@ export const HomeHub: React.FC<HomeHubProps> = ({
             <button
               type="button"
               onClick={() => onChangeTab('loja')}
+              title={isCreator ? 'Acesso Total do Criador — Moedas e itens ilimitados' : undefined}
               className="min-h-[40px] px-2.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold font-mono-tab flex items-center gap-1 whitespace-nowrap"
             >
               <Coins className="w-3.5 h-3.5" />
-              <span>{profile.coins}</span>
+              <span>{isCreator ? '∞' : profile.coins}</span>
             </button>
 
             <PWAInstallHeaderButton />
@@ -342,6 +367,35 @@ export const HomeHub: React.FC<HomeHubProps> = ({
               onClaimCheckIn={onClaimCheckIn}
               onOpenAuth={onOpenAuth}
             />
+
+            {/* Compact Season Pass Teaser */}
+            <button
+              type="button"
+              onClick={() => {
+                setProfileSubTab('missoes');
+                onChangeTab('perfil');
+              }}
+              className="w-full p-3.5 rounded-2xl bg-[#181b20] hover:bg-[#1e2228] border border-amber-400/30 flex items-center justify-between gap-3 text-left transition"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center shrink-0">
+                  <Crown className="w-4 h-4 text-amber-400" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-white truncate">
+                    {SEASON_PASS_TITLE} · Nível {seasonTierCount}/{SEASON_PASS_TIERS.length}
+                  </div>
+                  <div className="text-[11px] text-stone-400 font-mono-tab truncate">
+                    {isCreator
+                      ? 'Criador · Tudo Liberado ✓'
+                      : `${seasonState.xp}/${seasonMaxXp} XP · ${seasonState.vipActive ? 'Passe VIP Ativo ✓' : 'Resgate moedas e itens'}`}
+                  </div>
+                </div>
+              </div>
+              <span className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold shrink-0">
+                Ver Passe
+              </span>
+            </button>
 
             {/* Direct 1-click Download / Install Banner (auto-hidden when installed) */}
             <PWAInstallBannerCard compact />
@@ -863,6 +917,11 @@ export const HomeHub: React.FC<HomeHubProps> = ({
             onEquipAvatar={(avatarId) => onUpdateSettings({ avatarId })}
             onEquipCardBack={onSelectCardBack}
             onClaimShareReward={onClaimShareReward}
+            onOpenStorePackage={onOpenStorePackage}
+            onOpenSeasonPass={() => {
+              setProfileSubTab('missoes');
+              onChangeTab('perfil');
+            }}
           />
         )}
 
@@ -932,9 +991,9 @@ export const HomeHub: React.FC<HomeHubProps> = ({
               >
                 <Settings className="w-4 h-4" />
                 <span>Ajustes</span>
-                {isCreator && pendingProCount > 0 && (
+                {isCreator && totalPendingCreatorCount > 0 && (
                   <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-stone-950 text-[10px] font-extrabold leading-none">
-                    {pendingProCount}
+                    {totalPendingCreatorCount}
                   </span>
                 )}
               </button>
@@ -947,6 +1006,8 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                 onSelectTheme={onSelectTheme}
                 onSelectCardBack={onSelectCardBack}
                 onOpenProModal={onOpenProModal}
+                onClaimSeasonTier={onClaimSeasonTier}
+                onBuyVipPass={() => onOpenStorePackage?.('season_vip_1')}
               />
             )}
             {profileSubTab === 'stats' && (
@@ -970,6 +1031,8 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                 onCreatorToggleModality={onCreatorToggleModality}
                 proRequestsRefreshKey={proRequestsRefreshKey}
                 onCreatorRequestsUpdated={onCreatorRequestsUpdated}
+                storeRequestsRefreshKey={storeRequestsRefreshKey}
+                onCreatorStoreRequestsUpdated={onCreatorStoreRequestsUpdated}
               />
             )}
           </div>
@@ -1006,9 +1069,9 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                       {socialAlertsCount}
                     </span>
                   )}
-                  {item.id === 'perfil' && isCreator && pendingProCount > 0 && (
+                  {item.id === 'perfil' && isCreator && totalPendingCreatorCount > 0 && (
                     <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-stone-950 font-mono-tab text-[10px] font-extrabold flex items-center justify-center">
-                      {pendingProCount}
+                      {totalPendingCreatorCount}
                     </span>
                   )}
                 </div>

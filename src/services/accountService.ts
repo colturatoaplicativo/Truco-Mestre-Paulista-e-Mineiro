@@ -16,6 +16,8 @@ import {
   LeaderboardEntry,
   ProPendingRequestItem,
   ProRegistrationSnapshot,
+  StorePackageId,
+  StorePixRequestItem,
   UserProfileState,
 } from '../types/truco.ts';
 import {
@@ -25,7 +27,10 @@ import {
   generateDailyMissions,
   getRankForXp,
   getTodayDateKey,
+  isCreatorAccount,
   isCreatorEmail,
+  mergeCreatorExclusiveRanks,
+  normalizeSeasonPass,
   SHARE_REWARD_MAX_COUNT,
 } from '../engine/progression.ts';
 
@@ -187,8 +192,9 @@ function mergeWithGuest(loaded: UserProfileState, guest: UserProfileState, impor
     unlockedReactions: Array.from(
       new Set([...(loaded.unlockedReactions || []), ...(guest.unlockedReactions || [])])
     ),
-    exclusiveRanks: Array.from(
-      new Set([...(loaded.exclusiveRanks || []), ...(guest.exclusiveRanks || [])])
+    exclusiveRanks: mergeCreatorExclusiveRanks(
+      Array.from(new Set([...(loaded.exclusiveRanks || []), ...(guest.exclusiveRanks || [])])),
+      creatorAuto
     ),
     activeExclusiveRank: loaded.activeExclusiveRank || guest.activeExclusiveRank,
     tournamentWins: loaded.tournamentWins + guest.tournamentWins,
@@ -196,6 +202,14 @@ function mergeWithGuest(loaded: UserProfileState, guest: UserProfileState, impor
     shareRewardsClaimed: Math.min(
       SHARE_REWARD_MAX_COUNT,
       Math.max(loaded.shareRewardsClaimed || 0, guest.shareRewardsClaimed || 0)
+    ),
+    seasonPass: normalizeSeasonPass(
+      {
+        ...(loaded.seasonPass || {}),
+        xp: (loaded.seasonPass?.xp || 0) + (guest.seasonPass?.xp || 0),
+        vipActive: Boolean(loaded.seasonPass?.vipActive) || effectiveIsPro,
+      },
+      effectiveIsPro
     ),
   };
   const unlocks = computeUnlocksForProfile(combined);
@@ -222,11 +236,19 @@ async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): P
       const idToken = await user.getIdToken();
       const serverProfile = await fetchServerProfileWithToken(idToken);
       if (serverProfile) {
+        const creatorAuto = isCreatorEmail(user.email || serverProfile.email);
         const normalized: UserProfileState = {
           ...serverProfile,
           uid: user.uid,
           email: user.email || serverProfile.email,
           isGuest: false,
+          isPro: Boolean(serverProfile.isPro) || creatorAuto,
+          proActivatedAt: serverProfile.proActivatedAt || (creatorAuto ? Date.now() : null),
+          exclusiveRanks: mergeCreatorExclusiveRanks(serverProfile.exclusiveRanks, creatorAuto),
+          seasonPass: normalizeSeasonPass(
+            serverProfile.seasonPass,
+            Boolean(serverProfile.isPro) || creatorAuto
+          ),
           missionsDate: today,
           missions:
             serverProfile.missionsDate === today && Array.isArray(serverProfile.missions)
@@ -265,6 +287,11 @@ async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): P
       isGuest: false,
       isPro: fallbackGuest.isPro || creatorAuto,
       proActivatedAt: fallbackGuest.proActivatedAt || (creatorAuto ? Date.now() : null),
+      exclusiveRanks: mergeCreatorExclusiveRanks(fallbackGuest.exclusiveRanks, creatorAuto),
+      seasonPass: normalizeSeasonPass(
+        fallbackGuest.seasonPass,
+        Boolean(fallbackGuest.isPro) || creatorAuto
+      ),
       settings: {
         ...fallbackGuest.settings,
         nickname: initialNick.slice(0, 24),
@@ -345,9 +372,10 @@ async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): P
       unlockedReactions: Array.isArray(priv.settings?.unlockedReactions)
         ? priv.settings.unlockedReactions
         : base.unlockedReactions,
-      exclusiveRanks: Array.isArray(priv.settings?.exclusiveRanks)
-        ? priv.settings.exclusiveRanks
-        : [],
+      exclusiveRanks: mergeCreatorExclusiveRanks(
+        Array.isArray(priv.settings?.exclusiveRanks) ? priv.settings.exclusiveRanks : [],
+        isCreatorEmail(resolvedEmail)
+      ),
       activeExclusiveRank:
         typeof priv.settings?.activeExclusiveRank === 'string'
           ? priv.settings.activeExclusiveRank
@@ -361,6 +389,7 @@ async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): P
       dailyCheckInStreak: Math.max(0, Math.min(7, Number(priv.settings?.dailyCheckInStreak || 0))),
       lastCheckInDate:
         typeof priv.settings?.lastCheckInDate === 'string' ? priv.settings.lastCheckInDate : null,
+      seasonPass: normalizeSeasonPass(statsRaw.seasonPass, isPro),
     };
     const unlocks = computeUnlocksForProfile(loaded);
     loaded.unlockedThemes = unlocks.unlockedThemes;
@@ -387,6 +416,8 @@ async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): P
     isGuest: false,
     isPro: creatorAuto,
     proActivatedAt: creatorAuto ? Date.now() : null,
+    exclusiveRanks: mergeCreatorExclusiveRanks(base.exclusiveRanks, creatorAuto),
+    seasonPass: normalizeSeasonPass(base.seasonPass, creatorAuto),
     settings: {
       ...base.settings,
       nickname: (user.displayName || user.email?.split('@')[0] || 'Jogador').slice(0, 24),
@@ -455,6 +486,10 @@ async function saveToFirestore(profile: UserProfileState, isNew = false): Promis
         proPendingReceipt: profile.proPendingReceipt || null,
         matchHistory: (profile.matchHistory || []).slice(0, 50),
         proStats: profile.proStats || createEmptyProStats(),
+        seasonPass: normalizeSeasonPass(
+          profile.seasonPass,
+          Boolean(profile.isPro) || isCreatorEmail(profile.email || user.email)
+        ),
       },
       achievements: profile.achievements.slice(0, 40),
       missions: profile.missions.slice(0, 5),
@@ -488,38 +523,80 @@ export async function syncServerProStatus(profile: UserProfileState): Promise<Us
   if (profile.isGuest) return profile;
   const authHeader = await getAuthorizationHeader();
   if (!authHeader) return profile;
+  let updated = profile;
+  let dirty = false;
   try {
     const res = await fetch('/api/pro/status', {
       headers: { Authorization: authHeader },
     });
-    if (!res.ok) return profile;
-    const data = (await res.json()) as {
-      isPro?: boolean;
-      proActivatedAt?: number | null;
-      isCreator?: boolean;
-    };
-    const serverPro = Boolean(data.isPro) || Boolean(data.isCreator);
-    if (serverPro && !profile.isPro) {
-      const updated: UserProfileState = {
-        ...profile,
-        isPro: true,
-        proActivatedAt: profile.proActivatedAt || data.proActivatedAt || Date.now(),
-        proPendingReceipt: null,
+    if (res.ok) {
+      const data = (await res.json()) as {
+        isPro?: boolean;
+        proActivatedAt?: number | null;
+        isCreator?: boolean;
       };
-      const unlocks = computeUnlocksForProfile(updated);
-      updated.unlockedThemes = unlocks.unlockedThemes;
-      updated.unlockedBacks = unlocks.unlockedBacks;
-      updated.unlockedAvatars = unlocks.unlockedAvatars;
-      updated.unlockedReactions = unlocks.unlockedReactions;
-      if (!serverUserMode && auth.currentUser?.emailVerified) {
-        await saveToFirestore(updated);
+      const serverPro = Boolean(data.isPro) || Boolean(data.isCreator);
+      if (serverPro && !updated.isPro) {
+        updated = {
+          ...updated,
+          isPro: true,
+          proActivatedAt: updated.proActivatedAt || data.proActivatedAt || Date.now(),
+          proPendingReceipt: null,
+        };
+        dirty = true;
       }
-      return updated;
     }
   } catch {
     // Keep existing profile offline
   }
-  return profile;
+
+  try {
+    const storeRes = await fetch('/api/store/sync', {
+      method: 'POST',
+      headers: { Authorization: authHeader },
+    });
+    if (storeRes.ok) {
+      const storeData = (await storeRes.json()) as {
+        grantedCoins?: number;
+        grantedSeasonVip?: boolean;
+      };
+      const addCoins = Math.max(0, Number(storeData.grantedCoins || 0));
+      const vipFromServer = Boolean(storeData.grantedSeasonVip) || updated.isPro;
+      if (addCoins > 0 || (vipFromServer && !updated.seasonPass?.vipActive)) {
+        updated = {
+          ...updated,
+          coins: Math.min(10000000, updated.coins + addCoins),
+          seasonPass: normalizeSeasonPass(
+            { ...(updated.seasonPass || {}), vipActive: vipFromServer },
+            updated.isPro || isCreatorEmail(updated.email)
+          ),
+        };
+        dirty = true;
+      }
+    }
+  } catch {
+    // Ignore transient store sync failure
+  }
+
+  if (isCreatorAccount(updated)) {
+    const mergedRanks = mergeCreatorExclusiveRanks(updated.exclusiveRanks, true);
+    if (mergedRanks.length !== updated.exclusiveRanks.length) {
+      updated = { ...updated, exclusiveRanks: mergedRanks };
+      dirty = true;
+    }
+  }
+
+  if (dirty) {
+    const unlocks = computeUnlocksForProfile(updated);
+    updated.unlockedThemes = unlocks.unlockedThemes;
+    updated.unlockedBacks = unlocks.unlockedBacks;
+    updated.unlockedAvatars = unlocks.unlockedAvatars;
+    updated.unlockedReactions = unlocks.unlockedReactions;
+    if (!serverUserMode && auth.currentUser?.emailVerified) {
+      await saveToFirestore(updated);
+    }
+  }
+  return updated;
 }
 
 export function subscribeFirebaseAuth(
@@ -927,5 +1004,81 @@ export async function fetchLeaderboard(): Promise<LeaderboardEntry[]> {
   } catch {
     return [];
   }
+}
+
+export async function requestStorePixActivation(
+  packageId: StorePackageId,
+  receiptRef: string,
+  nickname: string
+): Promise<{
+  ok: boolean;
+  emailDispatched?: boolean;
+  mailtoHref?: string;
+  request?: StorePixRequestItem;
+}> {
+  const authHeader = await getAuthorizationHeader();
+  if (!authHeader) throw new Error('Faça login com e-mail e senha primeiro.');
+  const res = await fetch('/api/store/request-pix', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify({ packageId, receiptRef, nickname }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Erro ao registrar pedido Pix.');
+  return data;
+}
+
+export async function redeemStoreCode(code: string): Promise<{
+  grantedCoins: number;
+  grantedSeasonVip: boolean;
+  packageName: string;
+}> {
+  const authHeader = await getAuthorizationHeader();
+  if (!authHeader) throw new Error('Faça login com e-mail e senha primeiro.');
+  const res = await fetch('/api/store/redeem-code', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify({ code }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Código inválido.');
+  return data;
+}
+
+export async function creatorListStoreRequests(): Promise<StorePixRequestItem[]> {
+  const authHeader = await getAuthorizationHeader();
+  if (!authHeader) return [];
+  const res = await fetch('/api/store/requests', {
+    headers: { Authorization: authHeader },
+  });
+  if (!res.ok) return [];
+  const data = await res.json();
+  return Array.isArray(data.requests) ? data.requests : [];
+}
+
+export async function creatorApproveStoreRequest(params: {
+  requestId?: string;
+  targetEmail?: string;
+  packageId?: StorePackageId;
+}): Promise<{ code: string; request: StorePixRequestItem }> {
+  const authHeader = await getAuthorizationHeader();
+  if (!authHeader) throw new Error('Sessão do criador não autenticada.');
+  const res = await fetch('/api/store/approve-request', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: authHeader,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Erro ao liberar pedido da loja.');
+  return data;
 }
 

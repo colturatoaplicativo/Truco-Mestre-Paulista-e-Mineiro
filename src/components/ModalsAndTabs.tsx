@@ -3,6 +3,7 @@ import {
   Award,
   BatteryCharging,
   Check,
+  Coins,
   Copy,
   Download,
   History,
@@ -26,6 +27,8 @@ import {
   Modality,
   PlayerSettings,
   SoundPackId,
+  StorePackageId,
+  StorePixRequestItem,
   TableThemeId,
   UserProfileState,
 } from '../types/truco.ts';
@@ -36,15 +39,19 @@ import {
   getRankForXp,
   isCreatorEmail,
   isProAccount,
+  STORE_PIX_PACKAGES,
   TABLE_THEMES,
 } from '../engine/progression.ts';
 import {
   creatorApproveProUser,
+  creatorApproveStoreRequest,
   creatorListProRequests,
+  creatorListStoreRequests,
   ProPendingRequestItem,
 } from '../services/accountService.ts';
 import { CreatorBadge, ProBadge } from './CreatorBadge.tsx';
 import { PWAInstallBannerCard } from './PWAInstallPrompt.tsx';
+import { SeasonPassCard } from './SeasonPassCard.tsx';
 
 // --- Auth Modal ---
 interface AuthModalProps {
@@ -433,8 +440,8 @@ export const RulesModal: React.FC<{ open: boolean; onClose: () => void }> = ({ o
               <strong>4♣ (Zap) &gt; 7♥ (Copas) &gt; A♠ (Espadilha) &gt; 7♦ (Ouros)</strong>.
             </p>
             <p className="mt-1.5 text-stone-400">
-              Pontuação: Mão começa valendo <strong>2 tentos</strong> → 4 (Truco) → 6 → 10 → 12.
-              Mão de 10 vale 4 tentos se jogar, 2 se correr.
+              Pontuação: Mão começa valendo <strong>1 ponto</strong> → 3 (Truco) → 6 (Seis) → 9
+              (Nove) → 12 (Doze). Mão de 11 vale 3 pontos se jogar, 1 se correr.
             </p>
           </section>
 
@@ -451,7 +458,8 @@ export const RulesModal: React.FC<{ open: boolean; onClose: () => void }> = ({ o
                 <strong>Carta Coberta:</strong> Liberada a partir da 2ª vaza para blefar ou esconder jogo.
               </li>
               <li>
-                <strong>Mão de Ferro:</strong> Em 11x11 (Paulista) ou 10x10 (Mineiro), todos jogam no escuro!
+                <strong>Mão de Ferro:</strong> Em 11x11 (Paulista e Mineiro), todos jogam no escuro
+                valendo 3 pontos!
               </li>
             </ul>
           </section>
@@ -895,6 +903,8 @@ interface MissionsTabProps {
   onSelectTheme: (theme: TableThemeId) => void;
   onSelectCardBack: (back: CardBackId) => void;
   onOpenProModal?: () => void;
+  onClaimSeasonTier?: (tier: number, track: 'free' | 'vip') => void;
+  onBuyVipPass?: () => void;
 }
 
 export const MissionsTab: React.FC<MissionsTabProps> = ({
@@ -903,9 +913,21 @@ export const MissionsTab: React.FC<MissionsTabProps> = ({
   onSelectTheme,
   onSelectCardBack,
   onOpenProModal,
+  onClaimSeasonTier,
+  onBuyVipPass,
 }) => {
   return (
     <div className="space-y-6 pb-24">
+      {/* Season Pass Track */}
+      {onClaimSeasonTier && onBuyVipPass && (
+        <SeasonPassCard
+          profile={profile}
+          onClaimTier={onClaimSeasonTier}
+          onBuyVipPass={onBuyVipPass}
+          onOpenProModal={onOpenProModal}
+        />
+      )}
+
       {/* Daily Missions */}
       <section className="space-y-2.5">
         <div className="flex items-center justify-between">
@@ -1091,6 +1113,8 @@ interface SettingsTabProps {
   onCreatorToggleModality: () => void;
   proRequestsRefreshKey?: number;
   onCreatorRequestsUpdated?: (requests: ProPendingRequestItem[]) => void;
+  storeRequestsRefreshKey?: number;
+  onCreatorStoreRequestsUpdated?: (requests: StorePixRequestItem[]) => void;
 }
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
@@ -1106,6 +1130,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   onCreatorToggleModality,
   proRequestsRefreshKey = 0,
   onCreatorRequestsUpdated,
+  storeRequestsRefreshKey = 0,
+  onCreatorStoreRequestsUpdated,
 }) => {
   const [testScore0, setTestScore0] = useState(11);
   const [testScore1, setTestScore1] = useState(0);
@@ -1114,6 +1140,13 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [issuedCodeMsg, setIssuedCodeMsg] = useState('');
   const [issuedCodeValue, setIssuedCodeValue] = useState('');
   const [proBusy, setProBusy] = useState(false);
+
+  const [storeRequests, setStoreRequests] = useState<StorePixRequestItem[]>([]);
+  const [storeTargetEmail, setStoreTargetEmail] = useState('');
+  const [storeTargetPkg, setStoreTargetPkg] = useState<StorePackageId>('coins_1000');
+  const [storeMsg, setStoreMsg] = useState('');
+  const [storeCodeValue, setStoreCodeValue] = useState('');
+  const [storeBusy, setStoreBusy] = useState(false);
 
   const s = profile.settings;
   const isCreator = !profile.isGuest && isCreatorEmail(profile.email);
@@ -1131,11 +1164,29 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
   };
 
+  const loadPendingStoreRequests = async () => {
+    if (!isCreator) return;
+    setStoreBusy(true);
+    try {
+      const list = await creatorListStoreRequests();
+      setStoreRequests(list);
+      onCreatorStoreRequestsUpdated?.(list);
+    } finally {
+      setStoreBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (isCreator) {
       void loadPendingProRequests();
     }
   }, [isCreator, proRequestsRefreshKey]);
+
+  useEffect(() => {
+    if (isCreator) {
+      void loadPendingStoreRequests();
+    }
+  }, [isCreator, storeRequestsRefreshKey]);
 
   const handleApproveProForEmail = async (emailToGrant: string) => {
     if (!emailToGrant.trim()) return;
@@ -1153,6 +1204,29 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       setIssuedCodeMsg(err instanceof Error ? err.message : 'Erro ao liberar PRO Vitalício.');
     } finally {
       setProBusy(false);
+    }
+  };
+
+  const handleApproveStoreRequest = async (params: {
+    requestId?: string;
+    targetEmail?: string;
+    packageId?: StorePackageId;
+  }) => {
+    setStoreBusy(true);
+    setStoreMsg('');
+    setStoreCodeValue('');
+    try {
+      const res = await creatorApproveStoreRequest(params);
+      setStoreCodeValue(res.code);
+      setStoreMsg(
+        `Pedido "${res.request.packageName}" liberado para ${res.request.email}! Crédito automático enviado (código: ${res.code}).`
+      );
+      setStoreTargetEmail('');
+      await loadPendingStoreRequests();
+    } catch (err: unknown) {
+      setStoreMsg(err instanceof Error ? err.message : 'Erro ao liberar pedido da loja.');
+    } finally {
+      setStoreBusy(false);
     }
   };
 
@@ -1480,14 +1554,14 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                 onClick={() => onCreatorTestScorePreset('mao_especial')}
                 className="min-h-[42px] px-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-amber-300"
               >
-                {activeModality === 'paulista' ? 'Mão de 11 (11×5)' : 'Mão de 10 (10×4)'}
+                Mão de 11 (11×5)
               </button>
               <button
                 type="button"
                 onClick={() => onCreatorTestScorePreset('mao_ferro')}
                 className="min-h-[42px] px-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-rose-300"
               >
-                {activeModality === 'paulista' ? 'Mão de Ferro (11×11)' : 'Mão de Ferro (10×10)'}
+                Mão de Ferro (11×11)
               </button>
             </div>
 
@@ -1638,6 +1712,136 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+
+          {/* 5. Liberação Moedas & Passe VIP (Pix) */}
+          <div className="pt-3 border-t border-white/10 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                <Coins className="w-4 h-4" />
+                <span>Liberação Moedas & Passe VIP (Pix)</span>
+                {storeRequests.filter((r) => r.status === 'pending').length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-400 text-stone-950 text-[10px] font-extrabold">
+                    {storeRequests.filter((r) => r.status === 'pending').length}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={storeBusy}
+                onClick={loadPendingStoreRequests}
+                className="min-h-[32px] px-2.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-stone-200 flex items-center gap-1"
+              >
+                <RefreshCw className={`w-3 h-3 ${storeBusy ? 'animate-spin' : ''}`} />
+                <span>Atualizar</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <input
+                type="email"
+                value={storeTargetEmail}
+                onChange={(e) => setStoreTargetEmail(e.target.value)}
+                placeholder="E-mail da conta"
+                className="sm:col-span-2 h-10 px-2.5 rounded-lg bg-black/60 border border-white/15 text-xs text-white"
+              />
+              <select
+                value={storeTargetPkg}
+                onChange={(e) => setStoreTargetPkg(e.target.value as StorePackageId)}
+                className="h-10 px-2 rounded-lg bg-black/60 border border-white/15 text-xs text-white"
+              >
+                {Object.values(STORE_PIX_PACKAGES).map((pkg) => (
+                  <option key={pkg.id} value={pkg.id}>
+                    {pkg.kind === 'season_vip' ? 'Passe VIP T1' : `${pkg.coinsAmount} Moedas`} (R$ {pkg.priceBrl})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              disabled={storeBusy || !storeTargetEmail.trim()}
+              onClick={() =>
+                handleApproveStoreRequest({
+                  targetEmail: storeTargetEmail.trim(),
+                  packageId: storeTargetPkg,
+                })
+              }
+              className="min-h-[38px] w-full rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-white/10 text-stone-950 disabled:text-stone-500 text-xs font-extrabold flex items-center justify-center gap-1.5"
+            >
+              <Coins className="w-3.5 h-3.5" />
+              <span>Creditar Pacote Direto para E-mail</span>
+            </button>
+
+            {storeMsg && (
+              <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-400/40 text-xs text-emerald-200 flex items-center justify-between gap-2">
+                <span className="break-words">{storeMsg}</span>
+                {storeCodeValue && (
+                  <button
+                    type="button"
+                    onClick={() => navigator.clipboard?.writeText(storeCodeValue)}
+                    className="min-h-[32px] px-2 rounded-lg bg-emerald-500 text-stone-950 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>Código</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {storeRequests.length === 0 ? (
+              <div className="p-2.5 rounded-xl bg-white/5 border border-white/10 text-[11px] text-stone-400">
+                Nenhum pedido Pix de moedas ou Passe VIP no momento.
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-64 overflow-y-auto">
+                {storeRequests.map((req) => (
+                  <div
+                    key={req.id}
+                    className={`p-2.5 rounded-xl border space-y-1.5 ${
+                      req.status === 'pending'
+                        ? 'bg-amber-500/10 border-amber-400/35'
+                        : 'bg-white/5 border-white/10 opacity-85'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-white truncate">
+                          {req.packageName} · R$ {req.priceBrl}
+                        </div>
+                        <div className="text-[11px] text-stone-300 truncate">
+                          {req.nickname} ({req.email})
+                        </div>
+                        <div className="text-[10px] text-stone-300 mt-0.5">
+                          Comprovante: <strong className="text-emerald-300">{req.receiptRef || 'Não informado'}</strong>
+                        </div>
+                        <div className="text-[10px] text-stone-400 mt-0.5">
+                          {new Date(req.requestedAt).toLocaleString('pt-BR')} ·{' '}
+                          {req.status === 'approved' ? (
+                            <span className="text-emerald-300 font-bold">
+                              Liberado ({req.code})
+                            </span>
+                          ) : (
+                            <span className="text-amber-300 font-bold">Aguardando liberação</span>
+                          )}
+                        </div>
+                      </div>
+                      {req.status === 'pending' && (
+                        <button
+                          type="button"
+                          disabled={storeBusy}
+                          onClick={() => handleApproveStoreRequest({ requestId: req.id })}
+                          className="min-h-[36px] px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-stone-950 text-[11px] font-extrabold shrink-0 flex items-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Liberar Pedido</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>

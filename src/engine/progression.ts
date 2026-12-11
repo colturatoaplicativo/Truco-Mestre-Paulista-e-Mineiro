@@ -6,7 +6,12 @@ import {
   PlayerSettings,
   PlayerStats,
   ProDetailedStats,
+  SeasonPassState,
+  SeasonPassTierDef,
   ShopItem,
+  StorePackageId,
+  StorePixPackage,
+  TableGiftDef,
   TableThemeId,
   UserProfileState,
 } from '../types/truco.ts';
@@ -37,6 +42,12 @@ export function isCreatorEmail(email: string | null | undefined): boolean {
   return typeof email === 'string' && email.trim().toLowerCase() === CREATOR_EMAIL;
 }
 
+export function isCreatorAccount(
+  profile: Pick<UserProfileState, 'isGuest' | 'email'> | null | undefined
+): boolean {
+  return Boolean(profile && !profile.isGuest && isCreatorEmail(profile.email));
+}
+
 export function isProAccount(
   profile: Pick<UserProfileState, 'isGuest' | 'isPro' | 'email'> | null | undefined
 ): boolean {
@@ -49,6 +60,20 @@ export const EXCLUSIVE_TOURNAMENT_RANKS = [
   'Soberano do Mata-Mata',
   'Rei Invicto da Final',
 ];
+
+export const CREATOR_EXCLUSIVE_RANKS = [
+  ...EXCLUSIVE_TOURNAMENT_RANKS,
+  'Rei do Boteco T1',
+];
+
+export function mergeCreatorExclusiveRanks(
+  existingRanks: string[] | undefined | null,
+  isCreator: boolean
+): string[] {
+  const base = Array.isArray(existingRanks) ? existingRanks : [];
+  if (!isCreator) return base;
+  return Array.from(new Set([...base, ...CREATOR_EXCLUSIVE_RANKS]));
+}
 
 export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'first_win', title: 'Primeira Batida', description: 'Vença sua primeira partida de Truco.', icon: '🏆', xpReward: 60 },
@@ -97,6 +122,10 @@ export const AVATAR_OPTIONS: {
   { id: 'pro_aguia', label: 'Águia VIP', symbol: '🦅', free: false, proOnly: true },
   { id: 'pro_diamante', label: 'Diamante', symbol: '💎', free: false, proOnly: true },
   { id: 'pro_leao', label: 'Leão PRO', symbol: '🦁', free: false, proOnly: true },
+  { id: 'lim_fogueira', label: 'Fogueira T1', symbol: '🔥', free: false },
+  { id: 'lim_champagne', label: 'Champanhe T1', symbol: '🥂', free: false },
+  { id: 's1_medalha', label: 'Craque T1', symbol: '🎖️', free: false },
+  { id: 's1_barao', label: 'Barão VIP', symbol: '🎩', free: false },
   { id: 'criador_coroa', label: 'Criador', symbol: '👑', free: false, creatorOnly: true },
 ];
 
@@ -117,7 +146,149 @@ export const ANIMATED_REACTIONS: {
   { id: 'react_choro', label: 'Chorou!', emoji: '😭', animStyle: 'shake' },
   { id: 'react_zap_boom', label: 'Toma Zap!', emoji: '💥', animStyle: 'spin' },
   { id: 'react_brinde', label: 'Saúde!', emoji: '🍻', animStyle: 'bounce' },
+  { id: 'react_trofeu', label: 'Campeão!', emoji: '🏆', animStyle: 'bounce' },
+  { id: 'react_fogos', label: 'É Doze!', emoji: '🎆', animStyle: 'spin' },
 ];
+
+export const TABLE_GIFTS: TableGiftDef[] = [
+  {
+    id: 'gift_cafe',
+    name: 'Cafézinho',
+    emoji: '☕',
+    priceCoins: 15,
+    message: 'Mandou um cafézinho para acordar na rodada!',
+  },
+  {
+    id: 'gift_chopp',
+    name: 'Chopp Gelado',
+    emoji: '🍻',
+    priceCoins: 25,
+    message: 'Pagou uma rodada de chopp na mesa!',
+  },
+  {
+    id: 'gift_trofeu',
+    name: 'Troféu Ouro',
+    emoji: '🏆',
+    priceCoins: 40,
+    message: 'Homenageou com o Troféu Ouro da mesa!',
+  },
+  {
+    id: 'gift_fogos',
+    name: 'Show de Fogos',
+    emoji: '🎆',
+    priceCoins: 60,
+    message: 'Soltou fogos comemorando a jogada!',
+  },
+];
+
+export const STORE_PIX_PACKAGES: Record<StorePackageId, StorePixPackage> = {
+  coins_350: {
+    id: 'coins_350',
+    kind: 'coins',
+    name: 'Pacote Boteco · 350 Moedas',
+    subtitle: 'Ideal para brindes na mesa e reações animadas',
+    priceBrl: '4,90',
+    priceNum: 4.9,
+    coinsAmount: 350,
+  },
+  coins_1000: {
+    id: 'coins_1000',
+    kind: 'coins',
+    name: 'Pacote Rei · 1.000 Moedas',
+    subtitle: '900 moedas + 100 moedas bônus grátis',
+    badge: 'Mais Popular',
+    priceBrl: '9,90',
+    priceNum: 9.9,
+    coinsAmount: 1000,
+    bonusCoins: 100,
+  },
+  coins_2500: {
+    id: 'coins_2500',
+    kind: 'coins',
+    name: 'Pacote Lenda · 2.500 Moedas',
+    subtitle: '2.200 moedas + 300 moedas bônus para completar a loja',
+    badge: 'Melhor Custo',
+    priceBrl: '19,90',
+    priceNum: 19.9,
+    coinsAmount: 2500,
+    bonusCoins: 300,
+  },
+  season_vip_1: {
+    id: 'season_vip_1',
+    kind: 'season_vip',
+    name: 'Passe VIP · Temporada 1',
+    subtitle: 'Libera toda a trilha VIP (+580 moedas, reação e patente exclusiva)',
+    badge: 'Incluído no PRO',
+    priceBrl: '9,90',
+    priceNum: 9.9,
+    coinsAmount: 100,
+    bonusCoins: 100,
+  },
+};
+
+export const SEASON_PASS_ID = 'temporada_1_rei_do_boteco';
+export const SEASON_PASS_TITLE = 'Temporada 1 · Rei do Boteco';
+
+export const SEASON_PASS_TIERS: SeasonPassTierDef[] = [
+  {
+    tier: 1,
+    xpRequired: 40,
+    freeReward: { kind: 'coins', label: '+25 moedas', emoji: '🪙', coins: 25 },
+    vipReward: { kind: 'coins', label: '+60 moedas', emoji: '🪙', coins: 60 },
+  },
+  {
+    tier: 2,
+    xpRequired: 100,
+    freeReward: { kind: 'coins', label: '+35 moedas', emoji: '🪙', coins: 35 },
+    vipReward: { kind: 'avatar', label: 'Avatar Craque T1', emoji: '🎖️', itemId: 's1_medalha' },
+  },
+  {
+    tier: 3,
+    xpRequired: 180,
+    freeReward: { kind: 'coins', label: '+45 moedas', emoji: '🪙', coins: 45 },
+    vipReward: { kind: 'coins', label: '+90 moedas', emoji: '🪙', coins: 90 },
+  },
+  {
+    tier: 4,
+    xpRequired: 280,
+    freeReward: { kind: 'reaction', label: 'Reação Campeão', emoji: '🏆', itemId: 'react_trofeu' },
+    vipReward: { kind: 'coins', label: '+110 moedas', emoji: '🪙', coins: 110 },
+  },
+  {
+    tier: 5,
+    xpRequired: 400,
+    freeReward: { kind: 'coins', label: '+60 moedas', emoji: '🪙', coins: 60 },
+    vipReward: { kind: 'reaction', label: 'Reação É Doze!', emoji: '🎆', itemId: 'react_fogos' },
+  },
+  {
+    tier: 6,
+    xpRequired: 550,
+    freeReward: { kind: 'coins', label: '+80 moedas', emoji: '🪙', coins: 80 },
+    vipReward: { kind: 'avatar', label: 'Avatar Barão VIP', emoji: '🎩', itemId: 's1_barao' },
+  },
+  {
+    tier: 7,
+    xpRequired: 720,
+    freeReward: { kind: 'coins', label: '+100 moedas', emoji: '🪙', coins: 100 },
+    vipReward: { kind: 'coins', label: '+150 moedas', emoji: '🪙', coins: 150 },
+  },
+  {
+    tier: 8,
+    xpRequired: 920,
+    freeReward: { kind: 'coins', label: '+150 moedas', emoji: '🪙', coins: 150 },
+    vipReward: { kind: 'rank', label: 'Patente Rei do Boteco T1', emoji: '👑', itemId: 'Rei do Boteco T1', coins: 170 },
+  },
+];
+
+export function createDefaultSeasonPass(vipActive = false): SeasonPassState {
+  return {
+    seasonId: SEASON_PASS_ID,
+    xp: 0,
+    vipActive,
+    claimedFreeTiers: [],
+    claimedVipTiers: [],
+  };
+}
 
 export const SHOP_ITEMS: ShopItem[] = [
   // Avatares
@@ -147,6 +318,12 @@ export const SHOP_ITEMS: ShopItem[] = [
   { id: 'react_fogo', category: 'reaction', name: 'Pegou Fogo', description: 'Chamas pulsantes na mesa durante o seis.', priceCoins: 130, previewSymbol: '🔥', animStyle: 'pulse' },
   { id: 'react_brinde', category: 'reaction', name: 'Brinde de Boteco', description: 'Comemore cada mão vencida com um brinde.', priceCoins: 150, previewSymbol: '🍻', animStyle: 'bounce' },
   { id: 'react_zap_boom', category: 'reaction', name: 'Explosão do Zap', description: 'Impacto giratório especial na mesa.', priceCoins: 180, previewSymbol: '💥', animStyle: 'spin' },
+
+  // Coleção Limitada Temporada 1
+  { id: 'lim_fogueira', category: 'avatar', name: 'Fogueira da Virada', description: 'Avatar comemorativo de edição limitada da Temporada 1.', priceCoins: 290, previewSymbol: '🔥', limitedLabel: 'Edição Limitada · T1' },
+  { id: 'lim_champagne', category: 'avatar', name: 'Brinde Dourado', description: 'Taças festivas exclusivas enquanto durar a Temporada 1.', priceCoins: 390, previewSymbol: '🥂', limitedLabel: 'Edição Limitada · T1' },
+  { id: 'react_trofeu', category: 'reaction', name: 'Troféu na Mesa', description: 'Exiba o troféu animado comemorando a vitória.', priceCoins: 210, previewSymbol: '🏆', animStyle: 'bounce', limitedLabel: 'Edição Limitada · T1' },
+  { id: 'react_fogos', category: 'reaction', name: 'Show de Fogos', description: 'Fogos giratórios para celebrar um Doze na mesa!', priceCoins: 260, previewSymbol: '🎆', animStyle: 'spin', limitedLabel: 'Edição Limitada · T1' },
 ];
 
 export const TABLE_THEMES: {
@@ -347,6 +524,7 @@ export function createGuestProfile(): UserProfileState {
     shareRewardsClaimed: 0,
     dailyCheckInStreak: 0,
     lastCheckInDate: null,
+    seasonPass: createDefaultSeasonPass(false),
   };
 }
 
@@ -391,8 +569,10 @@ export function computeUnlocksForProfile(profile: UserProfileState): {
   }
 
   if (isCreator) {
-    themes.add('mesa_criador');
-    avatars.add('criador_coroa');
+    for (const t of TABLE_THEMES) themes.add(t.id);
+    for (const b of CARD_BACKS) backs.add(b.id);
+    for (const a of AVATAR_OPTIONS) avatars.add(a.id);
+    for (const r of ANIMATED_REACTIONS) reactions.add(r.id);
   } else {
     themes.delete('mesa_criador');
     avatars.delete('criador_coroa');
@@ -403,5 +583,26 @@ export function computeUnlocksForProfile(profile: UserProfileState): {
     unlockedBacks: Array.from(backs),
     unlockedAvatars: Array.from(avatars),
     unlockedReactions: Array.from(reactions),
+  };
+}
+
+export function normalizeSeasonPass(
+  raw: Partial<SeasonPassState> | undefined | null,
+  isProOrCreator: boolean
+): SeasonPassState {
+  const base = createDefaultSeasonPass(isProOrCreator);
+  if (!raw || raw.seasonId !== SEASON_PASS_ID) {
+    return base;
+  }
+  return {
+    seasonId: SEASON_PASS_ID,
+    xp: typeof raw.xp === 'number' && raw.xp >= 0 ? Math.min(100000, Math.floor(raw.xp)) : 0,
+    vipActive: Boolean(raw.vipActive) || isProOrCreator,
+    claimedFreeTiers: Array.isArray(raw.claimedFreeTiers)
+      ? Array.from(new Set(raw.claimedFreeTiers.filter((n) => typeof n === 'number')))
+      : [],
+    claimedVipTiers: Array.isArray(raw.claimedVipTiers)
+      ? Array.from(new Set(raw.claimedVipTiers.filter((n) => typeof n === 'number')))
+      : [],
   };
 }

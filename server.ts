@@ -18,6 +18,8 @@ import {
   ProPendingRequestItem,
   ProRegistrationSnapshot,
   SecretSignalType,
+  StorePackageId,
+  StorePixRequestItem,
   UserProfileState,
 } from './src/types/truco.ts';
 import {
@@ -66,7 +68,11 @@ import {
   getRankForXp,
   getTodayDateKey,
   isCreatorEmail,
+  mergeCreatorExclusiveRanks,
+  normalizeSeasonPass,
   SHARE_REWARD_MAX_COUNT,
+  STORE_PIX_PACKAGES,
+  TABLE_GIFTS,
 } from './src/engine/progression.ts';
 
 const PORT = 3000;
@@ -78,6 +84,8 @@ const DATA_DIR = path.resolve(process.cwd(), '.data');
 const ACCOUNTS_FILE = path.resolve(DATA_DIR, 'accounts.json');
 const PRO_REQUESTS_FILE = path.resolve(DATA_DIR, 'pro_requests.json');
 const PRO_GRANTS_FILE = path.resolve(DATA_DIR, 'pro_grants.json');
+const STORE_REQUESTS_FILE = path.resolve(DATA_DIR, 'store_requests.json');
+const STORE_GRANTS_FILE = path.resolve(DATA_DIR, 'store_grants.json');
 
 interface StoredAccount {
   uid: string;
@@ -99,9 +107,23 @@ interface ProLifetimeGrant {
   code?: string;
 }
 
+interface StoreGrantRecord {
+  id: string;
+  email: string;
+  packageId: StorePackageId;
+  packageName: string;
+  coinsAmount: number;
+  grantSeasonVip: boolean;
+  code: string;
+  approvedAt: number;
+  claimedAt?: number;
+}
+
 const accountsByEmail = new Map<string, StoredAccount>();
 const proGrantsByEmail = new Map<string, ProLifetimeGrant>();
 let proRequests: ProPendingRequestItem[] = [];
+let storeRequests: StorePixRequestItem[] = [];
+let storeGrants: StoreGrantRecord[] = [];
 
 function loadAccounts() {
   try {
@@ -133,6 +155,20 @@ function loadAccounts() {
             proGrantsByEmail.set(g.email.trim().toLowerCase(), g);
           }
         }
+      }
+    }
+    if (STORE_REQUESTS_FILE.startsWith(DATA_DIR + path.sep) && fs.existsSync(STORE_REQUESTS_FILE)) {
+      const srRaw = fs.readFileSync(STORE_REQUESTS_FILE, 'utf-8');
+      const srParsed = JSON.parse(srRaw) as StorePixRequestItem[];
+      if (Array.isArray(srParsed)) {
+        storeRequests = srParsed.slice(0, 200);
+      }
+    }
+    if (STORE_GRANTS_FILE.startsWith(DATA_DIR + path.sep) && fs.existsSync(STORE_GRANTS_FILE)) {
+      const sgRaw = fs.readFileSync(STORE_GRANTS_FILE, 'utf-8');
+      const sgParsed = JSON.parse(sgRaw) as StoreGrantRecord[];
+      if (Array.isArray(sgParsed)) {
+        storeGrants = sgParsed.slice(0, 500);
       }
     }
   } catch (err) {
@@ -170,6 +206,26 @@ function saveProGrants() {
     );
   } catch (err) {
     console.error('Erro ao salvar liberações PRO:', err);
+  }
+}
+
+function saveStoreRequests() {
+  try {
+    if (!STORE_REQUESTS_FILE.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STORE_REQUESTS_FILE, JSON.stringify(storeRequests.slice(0, 200), null, 2));
+  } catch (err) {
+    console.error('Erro ao salvar pedidos da loja:', err);
+  }
+}
+
+function saveStoreGrants() {
+  try {
+    if (!STORE_GRANTS_FILE.startsWith(DATA_DIR + path.sep)) return;
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(STORE_GRANTS_FILE, JSON.stringify(storeGrants.slice(0, 500), null, 2));
+  } catch (err) {
+    console.error('Erro ao salvar liberações da loja:', err);
   }
 }
 
@@ -365,7 +421,10 @@ function sanitizeProfilePayload(
     unlockedBacks: Array.isArray(obj.unlockedBacks) ? obj.unlockedBacks.slice(0, 20) : base.unlockedBacks,
     unlockedAvatars: Array.isArray(obj.unlockedAvatars) ? obj.unlockedAvatars.slice(0, 50) : base.unlockedAvatars,
     unlockedReactions: Array.isArray(obj.unlockedReactions) ? obj.unlockedReactions.slice(0, 30) : base.unlockedReactions,
-    exclusiveRanks: Array.isArray(obj.exclusiveRanks) ? obj.exclusiveRanks.slice(0, 20) : [],
+    exclusiveRanks: mergeCreatorExclusiveRanks(
+      Array.isArray(obj.exclusiveRanks) ? obj.exclusiveRanks.slice(0, 20) : [],
+      creatorAuto
+    ),
     activeExclusiveRank: typeof obj.activeExclusiveRank === 'string' ? obj.activeExclusiveRank.slice(0, 48) : null,
     tournamentWins: typeof obj.tournamentWins === 'number' ? Math.max(0, obj.tournamentWins) : 0,
     onlineTournamentWins: typeof obj.onlineTournamentWins === 'number' ? Math.max(0, obj.onlineTournamentWins) : 0,
@@ -381,6 +440,19 @@ function sanitizeProfilePayload(
       typeof obj.lastCheckInDate === 'string'
         ? obj.lastCheckInDate.slice(0, 16)
         : existingProfile?.lastCheckInDate || null,
+    seasonPass: (() => {
+      const serverVipGranted =
+        authoritativeIsPro ||
+        Boolean(existingProfile?.seasonPass?.vipActive) ||
+        storeGrants.some((g) => g.email === cleanEmail && g.grantSeasonVip);
+      return normalizeSeasonPass(
+        {
+          ...(obj.seasonPass && typeof obj.seasonPass === 'object' ? obj.seasonPass : {}),
+          vipActive: serverVipGranted,
+        },
+        authoritativeIsPro
+      );
+    })(),
   };
   const unlocks = computeUnlocksForProfile(merged);
   merged.unlockedThemes = unlocks.unlockedThemes;
@@ -1475,6 +1547,284 @@ async function startServer() {
     return res.json({ ok: true, ...result });
   });
 
+  // --- Store Pix Packages & Season VIP Pass Endpoints ---
+  async function dispatchStoreCreatorEmail(reqItem: StorePixRequestItem): Promise<{
+    emailDispatched: boolean;
+    mailtoHref: string;
+  }> {
+    const dateStr = new Date(reqItem.requestedAt).toLocaleString('pt-BR');
+    const subject = `[Truco Mestre Loja] ${reqItem.packageName} — R$ ${reqItem.priceBrl} (${reqItem.nickname})`;
+    const text = [
+      `Novo pedido via Pix na Loja do Truco Mestre:`,
+      `- Produto: ${reqItem.packageName} (R$ ${reqItem.priceBrl})`,
+      `- E-mail da conta: ${reqItem.email}`,
+      `- Apelido: ${reqItem.nickname}`,
+      `- UID: ${reqItem.uid || 'N/D'}`,
+      `- Comprovante Pix: ${reqItem.receiptRef}`,
+      `- Data/Hora: ${dateStr}`,
+      '',
+      `Abra o Truco Mestre logado com ${CREATOR_EMAIL} > Ajustes > Painel Rápido para liberar moedas/Passe VIP.`,
+    ].join('\n');
+    const mailtoHref = `mailto:${CREATOR_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(text)}`;
+    const apiKey = (process.env.RESEND_API_KEY || '').trim();
+    const fromEmail = (process.env.RESEND_FROM_EMAIL || '').trim() || 'Truco Mestre <onboarding@resend.dev>';
+    if (!apiKey || apiKey.startsWith('MY_')) {
+      return { emailDispatched: false, mailtoHref };
+    }
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [CREATOR_EMAIL],
+          reply_to: reqItem.email,
+          subject,
+          text,
+        }),
+      });
+      return { emailDispatched: resp.ok, mailtoHref };
+    } catch {
+      return { emailDispatched: false, mailtoHref };
+    }
+  }
+
+  function generateStoreGrantCode(): string {
+    const rand = crypto.randomBytes(5).toString('hex').toUpperCase();
+    return `PK-${rand.slice(0, 5)}-${rand.slice(5, 10)}`;
+  }
+
+  app.post('/api/store/request-pix', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers.authorization);
+    if (!caller) return res.status(401).json({ error: 'Faça login com e-mail e senha primeiro.' });
+    const cleanEmail = caller.email.trim().toLowerCase();
+    const packageId = String(req.body?.packageId || '') as StorePackageId;
+    const pkg = STORE_PIX_PACKAGES[packageId];
+    if (!pkg) return res.status(400).json({ error: 'Pacote inválido.' });
+
+    const receiptRef =
+      typeof req.body?.receiptRef === 'string' ? req.body.receiptRef.trim().slice(0, 80) : '';
+    const clientNickname =
+      typeof req.body?.nickname === 'string' ? req.body.nickname.trim().slice(0, 24) : '';
+    const acc = accountsByEmail.get(cleanEmail);
+    const nickname = acc?.profile.settings.nickname || clientNickname || cleanEmail.split('@')[0];
+
+    const reqItem: StorePixRequestItem = {
+      id: `st_req_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      packageId: pkg.id,
+      packageName: pkg.name,
+      priceBrl: pkg.priceBrl,
+      coinsAmount: pkg.coinsAmount,
+      grantSeasonVip: pkg.kind === 'season_vip',
+      email: cleanEmail,
+      uid: acc?.uid || caller.uid,
+      nickname,
+      receiptRef: receiptRef || 'Comprovante enviado via Pix',
+      requestedAt: Date.now(),
+      status: 'pending',
+    };
+
+    const { emailDispatched, mailtoHref } = await dispatchStoreCreatorEmail(reqItem);
+    reqItem.emailDispatched = emailDispatched;
+    storeRequests.unshift(reqItem);
+    saveStoreRequests();
+
+    const wsPayload = JSON.stringify({ type: 'creator_store_request', request: reqItem });
+    for (const cws of creatorSockets) {
+      if (cws.readyState === WebSocket.OPEN) {
+        cws.send(wsPayload);
+      }
+    }
+
+    return res.json({
+      ok: true,
+      emailDispatched,
+      mailtoHref,
+      request: reqItem,
+    });
+  });
+
+  app.get('/api/store/requests', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers.authorization);
+    if (!caller || !isCreatorEmail(caller.email)) {
+      return res.status(403).json({ error: 'Acesso restrito ao criador.' });
+    }
+    return res.json({ requests: storeRequests.slice(0, 60) });
+  });
+
+  app.post('/api/store/approve-request', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers.authorization);
+    if (!caller || !isCreatorEmail(caller.email)) {
+      return res.status(403).json({ error: 'Acesso restrito ao criador.' });
+    }
+    const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+    const now = Date.now();
+    let reqItem = requestId ? storeRequests.find((r) => r.id === requestId) : undefined;
+
+    if (reqItem && reqItem.status === 'approved') {
+      return res.json({
+        ok: true,
+        alreadyApproved: true,
+        code: reqItem.code,
+        request: reqItem,
+      });
+    }
+
+    if (!reqItem) {
+      const targetEmail =
+        typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim().toLowerCase() : '';
+      const packageId = String(req.body?.packageId || '') as StorePackageId;
+      const pkg = STORE_PIX_PACKAGES[packageId];
+      if (!targetEmail || !targetEmail.includes('@') || !pkg) {
+        return res.status(400).json({ error: 'Informe e-mail válido e pacote.' });
+      }
+      const acc = accountsByEmail.get(targetEmail);
+      reqItem = {
+        id: `st_dir_${now}_${crypto.randomBytes(2).toString('hex')}`,
+        packageId: pkg.id,
+        packageName: pkg.name,
+        priceBrl: pkg.priceBrl,
+        coinsAmount: pkg.coinsAmount,
+        grantSeasonVip: pkg.kind === 'season_vip',
+        email: targetEmail,
+        uid: acc?.uid,
+        nickname: acc?.profile.settings.nickname || targetEmail.split('@')[0],
+        receiptRef: 'Liberado diretamente pelo Criador',
+        requestedAt: now,
+        status: 'pending',
+      };
+      storeRequests.unshift(reqItem);
+    }
+
+    const code = generateStoreGrantCode();
+    reqItem.status = 'approved';
+    reqItem.approvedAt = now;
+    reqItem.code = code;
+    saveStoreRequests();
+
+    const grantRecord: StoreGrantRecord = {
+      id: `sg_${reqItem.id}`,
+      email: reqItem.email,
+      packageId: reqItem.packageId,
+      packageName: reqItem.packageName,
+      coinsAmount: reqItem.coinsAmount,
+      grantSeasonVip: reqItem.grantSeasonVip,
+      code,
+      approvedAt: now,
+    };
+    storeGrants.push(grantRecord);
+    saveStoreGrants();
+
+    // Notify live buyer session immediately so client calls /api/store/sync
+    const targetSockets = userSocketsByEmail.get(reqItem.email);
+    if (targetSockets) {
+      const msg = JSON.stringify({
+        type: 'store_grant_available',
+        packageName: reqItem.packageName,
+        coinsAmount: reqItem.coinsAmount,
+        grantSeasonVip: reqItem.grantSeasonVip,
+      });
+      for (const uws of targetSockets) {
+        if (uws.readyState === WebSocket.OPEN) {
+          uws.send(msg);
+        }
+      }
+    }
+
+    return res.json({
+      ok: true,
+      code,
+      request: reqItem,
+    });
+  });
+
+  app.post('/api/store/sync', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers.authorization);
+    if (!caller) return res.status(401).json({ error: 'Não autenticado.' });
+    const cleanEmail = caller.email.trim().toLowerCase();
+    const now = Date.now();
+    const pending = storeGrants.filter((g) => g.email === cleanEmail && !g.claimedAt);
+    let grantedCoins = 0;
+    let grantedSeasonVip = false;
+    const packageNames: string[] = [];
+
+    for (const g of pending) {
+      g.claimedAt = now;
+      grantedCoins += g.coinsAmount;
+      if (g.grantSeasonVip) grantedSeasonVip = true;
+      packageNames.push(g.packageName);
+    }
+
+    if (pending.length > 0) {
+      saveStoreGrants();
+      const acc = accountsByEmail.get(cleanEmail);
+      if (acc) {
+        acc.profile.coins = Math.min(10000000, (acc.profile.coins || 0) + grantedCoins);
+        if (grantedSeasonVip) {
+          acc.profile.seasonPass = normalizeSeasonPass(
+            { ...(acc.profile.seasonPass || {}), vipActive: true },
+            Boolean(acc.profile.isPro) || isCreatorEmail(acc.email)
+          );
+        }
+        saveAccounts();
+      }
+    }
+
+    const hasAnyVip =
+      grantedSeasonVip ||
+      isCreatorEmail(cleanEmail) ||
+      Boolean(proGrantsByEmail.get(cleanEmail)) ||
+      storeGrants.some((g) => g.email === cleanEmail && g.grantSeasonVip);
+
+    return res.json({
+      ok: true,
+      grantedCoins,
+      grantedSeasonVip: hasAnyVip,
+      packageNames,
+    });
+  });
+
+  app.post('/api/store/redeem-code', async (req, res) => {
+    const caller = await verifyCallerIdentity(req.headers.authorization);
+    if (!caller) return res.status(401).json({ error: 'Faça login com e-mail e senha primeiro.' });
+    const cleanEmail = caller.email.trim().toLowerCase();
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
+    if (!code) return res.status(400).json({ error: 'Informe o código de liberação.' });
+
+    const grant = storeGrants.find((g) => g.email === cleanEmail && g.code === code);
+    if (!grant) {
+      return res.status(400).json({ error: 'Código inválido ou não vinculado a este e-mail.' });
+    }
+    if (grant.claimedAt) {
+      return res.status(400).json({ error: 'Este código já foi resgatado na sua conta.' });
+    }
+
+    grant.claimedAt = Date.now();
+    saveStoreGrants();
+
+    const acc = accountsByEmail.get(cleanEmail);
+    if (acc) {
+      acc.profile.coins = Math.min(10000000, (acc.profile.coins || 0) + grant.coinsAmount);
+      if (grant.grantSeasonVip) {
+        acc.profile.seasonPass = normalizeSeasonPass(
+          { ...(acc.profile.seasonPass || {}), vipActive: true },
+          Boolean(acc.profile.isPro) || isCreatorEmail(acc.email)
+        );
+      }
+      saveAccounts();
+    }
+
+    return res.json({
+      ok: true,
+      grantedCoins: grant.coinsAmount,
+      grantedSeasonVip: grant.grantSeasonVip,
+      packageName: grant.packageName,
+    });
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (request, socket, head) => {
@@ -2190,6 +2540,38 @@ async function startServer() {
             ],
           };
           broadcastRoom(room);
+          return;
+        }
+
+        if (msg.type === 'send_table_gift') {
+          const giftKey = `gift_${attachedPlayerId}`;
+          const lastGiftAt = room.lastChatAt[giftKey] || 0;
+          if (Date.now() - lastGiftAt < 1200) return;
+          const giftDef = TABLE_GIFTS.find((g) => g.id === String(msg.giftId || ''));
+          if (!giftDef) return;
+          const targetIdx = Number(msg.targetSeat);
+          const targetSeat = room.match.seats[targetIdx] || actorSeat;
+          room.lastChatAt[giftKey] = Date.now();
+          room.match = {
+            ...room.match,
+            gifts: [
+              ...(room.match.gifts || []).slice(-5),
+              {
+                id: `gf_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                fromSeat: actorSeat.seatIndex,
+                fromName: actorSeat.name,
+                targetSeat: targetSeat.seatIndex,
+                targetName: targetSeat.name,
+                giftId: giftDef.id,
+                emoji: giftDef.emoji,
+                name: giftDef.name,
+                message: giftDef.message,
+                timestamp: Date.now(),
+              },
+            ],
+          };
+          broadcastRoom(room);
+          return;
         }
       } catch (err) {
         console.error('WS error:', err);

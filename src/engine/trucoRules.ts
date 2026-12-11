@@ -95,20 +95,20 @@ export function getCardPower(card: Card, modality: Modality, vira: Card | null):
   return RANKS_ORDERED.indexOf(card.rank) + 1; // 1..10
 }
 
-export function getBaseHandValue(modality: Modality): number {
-  return modality === 'paulista' ? 1 : 2;
+export function getBaseHandValue(_modality: Modality): number {
+  return 1;
 }
 
-export function getMaoEspecialThreshold(modality: Modality): number {
-  return modality === 'paulista' ? 11 : 10;
+export function getMaoEspecialThreshold(_modality: Modality): number {
+  return 11;
 }
 
-export function getMaoEspecialPlayValue(modality: Modality): number {
-  return modality === 'paulista' ? 3 : 4;
+export function getMaoEspecialPlayValue(_modality: Modality): number {
+  return 3;
 }
 
-export function getRaiseSequence(modality: Modality): number[] {
-  return modality === 'paulista' ? [3, 6, 9, 12] : [4, 6, 10, 12];
+export function getRaiseSequence(_modality: Modality): number[] {
+  return [3, 6, 9, 12];
 }
 
 export function getNextTrucoValue(currentStake: number, modality: Modality): number | null {
@@ -117,18 +117,11 @@ export function getNextTrucoValue(currentStake: number, modality: Modality): num
   return next ?? null;
 }
 
-export function getTrucoCallLabel(targetValue: number, modality: Modality): string {
-  if (modality === 'paulista') {
-    if (targetValue === 3) return 'TRUCO!';
-    if (targetValue === 6) return 'SEIS!';
-    if (targetValue === 9) return 'NOVE!';
-    if (targetValue === 12) return 'DOZE!';
-  } else {
-    if (targetValue === 4) return 'TRUCO!';
-    if (targetValue === 6) return 'SEIS!';
-    if (targetValue === 10) return 'DEZ!';
-    if (targetValue === 12) return 'DOZE!';
-  }
+export function getTrucoCallLabel(targetValue: number, _modality: Modality): string {
+  if (targetValue === 3) return 'TRUCO!';
+  if (targetValue === 6) return 'SEIS!';
+  if (targetValue === 9) return 'NOVE!';
+  if (targetValue === 12) return 'DOZE!';
   return `${targetValue}!`;
 }
 
@@ -275,7 +268,10 @@ export function dealNewHandState(prev: MatchState): MatchState {
     lastTrickCards: [],
     lastTrickWinner: null,
     trickWinners: [],
-    handStake: maoEspecialTeam !== null ? getMaoEspecialPlayValue(prev.rules.modality) : baseStake,
+    handStake:
+      isMaoDeFerro || maoEspecialTeam !== null
+        ? getMaoEspecialPlayValue(prev.rules.modality)
+        : baseStake,
     lastTrucoTeam: null,
     pendingTruco: null,
     trucoCallerTeamForHand: null,
@@ -289,13 +285,13 @@ export function dealNewHandState(prev: MatchState): MatchState {
           id: `ferro_${Date.now()}`,
           type: 'mao_especial',
           title: 'MÃO DE FERRO!',
-          subtitle: `${s0} x ${s1} — Cartas no escuro, vale a partida!`,
+          subtitle: `${s0} x ${s1} — Cartas no escuro, vale 3 pontos e decide a partida!`,
         }
       : maoEspecialTeam !== null
       ? {
           id: `especial_${Date.now()}`,
           type: 'mao_especial',
-          title: prev.rules.modality === 'paulista' ? 'MÃO DE 11!' : 'MÃO DE 10!',
+          title: 'MÃO DE 11!',
           subtitle: `${
             prev.rules.format === '2v2'
               ? maoEspecialTeam === 0
@@ -309,6 +305,7 @@ export function dealNewHandState(prev: MatchState): MatchState {
         }
       : null,
     signalsUsedInHand: {},
+    bubbles: prev.bubbles.filter((b) => !b.isSignal && Date.now() - b.timestamp < 4500),
     turnDeadlineAt: Date.now() + 25000,
     passAndPlayRevealSeat,
   };
@@ -596,6 +593,93 @@ export function applyPlayCard(
   return intermediateState;
 }
 
+function pickBotTrucoTaunt(
+  state: MatchState,
+  botSeatIndex: number,
+  kind: 'call' | 'raise' | 'accept' | 'fold',
+  stakeValue: number
+): string {
+  const stakeWord =
+    stakeValue === 3
+      ? 'Truco'
+      : stakeValue === 6
+      ? '6'
+      : stakeValue === 9
+      ? '9'
+      : stakeValue === 12
+      ? '12'
+      : String(stakeValue);
+  const stakeCall =
+    stakeValue === 3
+      ? 'TRUCO'
+      : stakeValue === 6
+      ? 'SEIS'
+      : stakeValue === 9
+      ? 'NOVE'
+      : stakeValue === 12
+      ? 'DOZE'
+      : stakeWord;
+
+  const botSeat = state.seats[botSeatIndex];
+  const partnerIdx = getPartnerSeat(botSeatIndex, state.rules.format);
+  const partnerSignaledStrong =
+    partnerIdx !== null &&
+    state.bubbles.some(
+      (b) =>
+        b.isSignal &&
+        b.seatIndex === partnerIdx &&
+        b.targetTeamOnly === botSeat.team &&
+        b.signalType !== 'fraca'
+    );
+
+  if (kind === 'call' || kind === 'raise') {
+    if (partnerSignaledStrong && Math.random() < 0.72) {
+      const signalTaunts = [
+        `Já que meu parceiro tá armado: ${stakeCall}, seus marrecos!`,
+        `Vi o sinal do parceiro! Desce o aço que é ${stakeCall}, seu pato!`,
+        `Com o parceiro segurando carta braba, vai aceitar o ${stakeWord} marreco?`,
+        `Sinal recebido com sucesso! Corre pra lagoa que veio ${stakeCall}!`,
+        `Dupla afinada é outro nível: ${stakeCall} na cara, patinho!`,
+      ];
+      return signalTaunts[Math.floor(Math.random() * signalTaunts.length)];
+    }
+
+    const taunts = [
+      `${stakeCall}, seu pato! Vai encarar ou vai nadar?`,
+      `Vai aceitar o ${stakeWord}, marreco? Hoje tem pena voando!`,
+      `Lugar de pato é na lagoa! Corre que é melhor!`,
+      `Corre que é melhor, marreco! Aqui o jogo é pesado!`,
+      `Quack quack! Pede ${stakeCall} quem manda na mesa, seu pato!`,
+      `Junta as penas e corre pra lagoa, porque veio ${stakeCall}!`,
+      `Bora ver se tem coragem nesse bico, marreco! ${stakeCall} na mesa!`,
+      `Segura o coração, patinho! O boteco vai virar lagoa!`,
+      `Se correr é mais bonito, marreco! Vai aceitar o ${stakeWord}?`,
+      `Desce a carta ou voa da mesa, seu pato! É ${stakeCall}!`,
+      `Cuidado com o bico, marreco! ${stakeCall} sem dó nem piedade!`,
+      `Água boa é na lagoa — aqui na mesa só fica quem aguenta o ${stakeCall}!`,
+    ];
+    return taunts[Math.floor(Math.random() * taunts.length)];
+  }
+
+  if (kind === 'accept') {
+    const accepts = [
+      'Bora então, marreco! Quero ver o que tem nessa mão!',
+      'Aceito fácil! Hoje o pato aqui vai ser você!',
+      'Pode descer! Não corro pra lagoa não, marreco!',
+      'Tá aceito! Vamos ver quem canta de galo nessa mesa!',
+    ];
+    return accepts[Math.floor(Math.random() * accepts.length)];
+  }
+
+  const folds = [
+    'Hoje eu vôo fora... corro com dignidade!',
+    'Essa eu deixo pra você, mas não se acostuma não!',
+    'Pato esperto sabe a hora de nadar... corri!',
+    'Deixei passar essa! Na próxima o marreco chora!',
+  ];
+  return folds[Math.floor(Math.random() * folds.length)];
+}
+
 export function applyCallTruco(state: MatchState, seatIndex: number): MatchState {
   if (!canSeatCallTruco(state, seatIndex)) return state;
   const seat = state.seats[seatIndex];
@@ -607,6 +691,19 @@ export function applyCallTruco(state: MatchState, seatIndex: number): MatchState
   const weakHand = isWeakHandForBluff(seat.hand, state.rules.modality, state.vira);
 
   const responderSeat = state.seats.find((s) => s.team === respondingTeam)?.seatIndex ?? 0;
+
+  const nextBubbles = seat.isBot
+    ? [
+        ...state.bubbles.slice(-5),
+        {
+          id: `bot_truco_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          seatIndex,
+          senderName: seat.name,
+          text: pickBotTrucoTaunt(state, seatIndex, 'call', nextValue),
+          timestamp: Date.now(),
+        },
+      ]
+    : state.bubbles;
 
   return {
     ...state,
@@ -620,6 +717,7 @@ export function applyCallTruco(state: MatchState, seatIndex: number): MatchState
     },
     trucoCallerTeamForHand: seat.team,
     trucoCallerHadWeakHand: weakHand,
+    bubbles: nextBubbles,
     lastImpact: {
       id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       callerSeat: seatIndex,
@@ -646,10 +744,37 @@ export function applyRespondTruco(
 
   if (decision === 'fold') {
     const awarded = state.handStake;
-    return finalizeHand(state, callerTeam, awarded, true, false);
+    const withFoldBubble = responder.isBot
+      ? {
+          ...state,
+          bubbles: [
+            ...state.bubbles.slice(-5),
+            {
+              id: `bot_fold_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              seatIndex: respondingSeatIndex,
+              senderName: responder.name,
+              text: pickBotTrucoTaunt(state, respondingSeatIndex, 'fold', proposedStake),
+              timestamp: Date.now(),
+            },
+          ],
+        }
+      : state;
+    return finalizeHand(withFoldBubble, callerTeam, awarded, true, false);
   }
 
   if (decision === 'accept') {
+    const nextBubbles = responder.isBot
+      ? [
+          ...state.bubbles.slice(-5),
+          {
+            id: `bot_acc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            seatIndex: respondingSeatIndex,
+            senderName: responder.name,
+            text: pickBotTrucoTaunt(state, respondingSeatIndex, 'accept', proposedStake),
+            timestamp: Date.now(),
+          },
+        ]
+      : state.bubbles;
     return {
       ...state,
       phase: 'playing',
@@ -657,6 +782,7 @@ export function applyRespondTruco(
       lastTrucoTeam: callerTeam,
       pendingTruco: null,
       lastBanner: null,
+      bubbles: nextBubbles,
       turnDeadlineAt: Date.now() + 25000,
       passAndPlayRevealSeat: state.mode === 'pass_and_play' ? state.turnSeat : null,
     };
@@ -671,6 +797,18 @@ export function applyRespondTruco(
   const label = getTrucoCallLabel(raisedValue, state.rules.modality);
   const weakHand = isWeakHandForBluff(responder.hand, state.rules.modality, state.vira);
   const newRespondingTeam: 0 | 1 = responder.team === 0 ? 1 : 0;
+  const raiseBubbles = responder.isBot
+    ? [
+        ...state.bubbles.slice(-5),
+        {
+          id: `bot_raise_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          seatIndex: respondingSeatIndex,
+          senderName: responder.name,
+          text: pickBotTrucoTaunt(state, respondingSeatIndex, 'raise', raisedValue),
+          timestamp: Date.now(),
+        },
+      ]
+    : state.bubbles;
 
   return {
     ...state,
@@ -685,6 +823,7 @@ export function applyRespondTruco(
     },
     trucoCallerTeamForHand: responder.team,
     trucoCallerHadWeakHand: weakHand,
+    bubbles: raiseBubbles,
     lastImpact: {
       id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       callerSeat: respondingSeatIndex,

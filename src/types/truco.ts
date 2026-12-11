@@ -114,6 +114,27 @@ export interface AnimatedTableReaction {
   timestamp: number;
 }
 
+export interface TableGiftDef {
+  id: string;
+  name: string;
+  emoji: string;
+  priceCoins: number;
+  message: string;
+}
+
+export interface TableGiftEvent {
+  id: string;
+  fromSeat: number;
+  fromName: string;
+  targetSeat: number;
+  targetName: string;
+  giftId: string;
+  emoji: string;
+  name: string;
+  message: string;
+  timestamp: number;
+}
+
 export type SeriesMode = 'single' | 'best_of_3';
 
 export interface MatchRulesConfig {
@@ -178,6 +199,7 @@ export interface MatchState {
   lastBanner: SpecialEffectBanner | null;
   bubbles: TableBubble[];
   reactions?: AnimatedTableReaction[];
+  gifts?: TableGiftEvent[];
   signalsUsedInHand: Record<number, number>;
   turnDeadlineAt: number | null;
   passAndPlayRevealSeat: number | null;
@@ -293,6 +315,30 @@ export interface UserProfileState {
   shareRewardsClaimed: number;
   dailyCheckInStreak?: number;
   lastCheckInDate?: string | null;
+  seasonPass?: SeasonPassState;
+}
+
+export interface SeasonPassRewardItem {
+  kind: 'coins' | 'avatar' | 'reaction' | 'rank';
+  label: string;
+  emoji: string;
+  coins?: number;
+  itemId?: string;
+}
+
+export interface SeasonPassTierDef {
+  tier: number;
+  xpRequired: number;
+  freeReward: SeasonPassRewardItem;
+  vipReward: SeasonPassRewardItem;
+}
+
+export interface SeasonPassState {
+  seasonId: string;
+  xp: number;
+  vipActive: boolean;
+  claimedFreeTiers: number[];
+  claimedVipTiers: number[];
 }
 
 export interface TournamentMatchNode {
@@ -388,6 +434,39 @@ export interface ShopItem {
   priceCoins: number;
   previewSymbol: string;
   animStyle?: 'bounce' | 'pulse' | 'spin' | 'shake';
+  limitedLabel?: string;
+}
+
+export type StorePackageId = 'coins_350' | 'coins_1000' | 'coins_2500' | 'season_vip_1';
+
+export interface StorePixPackage {
+  id: StorePackageId;
+  kind: 'coins' | 'season_vip';
+  name: string;
+  subtitle: string;
+  badge?: string;
+  priceBrl: string;
+  priceNum: number;
+  coinsAmount: number;
+  bonusCoins?: number;
+}
+
+export interface StorePixRequestItem {
+  id: string;
+  packageId: StorePackageId;
+  packageName: string;
+  priceBrl: string;
+  coinsAmount: number;
+  grantSeasonVip: boolean;
+  email: string;
+  uid?: string;
+  nickname: string;
+  receiptRef: string;
+  requestedAt: number;
+  approvedAt?: number;
+  status: 'pending' | 'approved';
+  code?: string;
+  emailDispatched?: boolean;
 }
 
 // --- Social & Chat ---
