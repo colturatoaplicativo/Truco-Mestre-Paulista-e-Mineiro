@@ -39,6 +39,7 @@ import {
   getPartnerSignalReaction,
 } from './engine/trucoAI.ts';
 import {
+  computeFriendCode,
   computeUnlocksForProfile,
   createEmptyProStats,
   createEmptyStats,
@@ -104,6 +105,25 @@ function getOrCreateDevicePlayerId(): string {
     return generated;
   } catch {
     return `p_${Math.random().toString(36).slice(2, 10)}_${Date.now().toString(36)}`;
+  }
+}
+
+function readCachedFriendCode(socialId: string): string | null {
+  try {
+    const val = localStorage.getItem(`truco_friend_code_${socialId}`);
+    return val && /^TR[0-9A-Z]{4,8}$/.test(val) ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedFriendCode(socialId: string, code: string) {
+  try {
+    if (socialId && code) {
+      localStorage.setItem(`truco_friend_code_${socialId}`, code);
+    }
+  } catch {
+    // Ignore storage restriction
   }
 }
 
@@ -207,7 +227,12 @@ export default function App() {
       notifications?: FriendNotification[];
     } | null) => {
       if (!snap) return;
-      if (snap.me) setSocialMe(snap.me);
+      if (snap.me) {
+        setSocialMe(snap.me);
+        if (snap.me.friendCode) {
+          writeCachedFriendCode(snap.me.socialId, snap.me.friendCode);
+        }
+      }
       if (Array.isArray(snap.friends)) setFriends(snap.friends);
       if (Array.isArray(snap.blockedUsers)) setBlockedUsers(snap.blockedUsers);
       if (Array.isArray(snap.incomingRequests)) setIncomingRequests(snap.incomingRequests);
@@ -216,6 +241,29 @@ export default function App() {
     },
     []
   );
+
+  const effectiveSocialMe: SocialUserDirectoryItem = useMemo(() => {
+    if (socialMe && socialMe.socialId === effectivePlayerId && socialMe.friendCode) {
+      return socialMe;
+    }
+    const rankTitle = profile.activeExclusiveRank || getRankForXp(profile.xp).current.title;
+    return {
+      socialId: effectivePlayerId,
+      friendCode: readCachedFriendCode(effectivePlayerId) || computeFriendCode(effectivePlayerId),
+      nickname: profile.settings.nickname || 'Jogador',
+      avatarId: profile.settings.avatarId || 'zap_clubs',
+      rankTitle,
+      online: isOnline,
+    };
+  }, [
+    effectivePlayerId,
+    isOnline,
+    profile.activeExclusiveRank,
+    profile.settings.avatarId,
+    profile.settings.nickname,
+    profile.xp,
+    socialMe,
+  ]);
 
   const fetchSocialState = useCallback(
     async (overrideId?: string) => {
@@ -236,10 +284,12 @@ export default function App() {
         if (res.ok) {
           const snap = await res.json();
           applySocialStateSnapshot(snap);
+          return true;
         }
       } catch {
-        // WS will populate state once connected
+        // WS or retry effect will sync state once server is reachable
       }
+      return false;
     },
     [applySocialStateSnapshot, effectivePlayerId]
   );
@@ -346,7 +396,17 @@ export default function App() {
     };
   }, [isCreator, profile.email, proRequestsRefreshKey, storeRequestsRefreshKey]);
 
-  // Keep Social Presence & Authenticated WS session synced whenever identity or display settings change
+  // Reset stale social lists when switching logins and keep presence & friend code synced
+  useEffect(() => {
+    setSocialMe((prev) => (prev && prev.socialId === effectivePlayerId ? prev : null));
+    setFriends([]);
+    setBlockedUsers([]);
+    setIncomingRequests([]);
+    setOutgoingRequests([]);
+    setNotifications([]);
+    setActiveChatFriendId(null);
+  }, [effectivePlayerId]);
+
   useEffect(() => {
     let active = true;
     const rankTitle = profile.activeExclusiveRank || getRankForXp(profile.xp).current.title;
@@ -377,6 +437,7 @@ export default function App() {
   }, [
     effectivePlayerId,
     fetchSocialState,
+    isOnline,
     profile.email,
     profile.isGuest,
     profile.settings.nickname,
@@ -384,6 +445,24 @@ export default function App() {
     profile.xp,
     profile.activeExclusiveRank,
   ]);
+
+  // Retry server sync automatically if server was cold-starting/restarting until socialMe matches current login
+  useEffect(() => {
+    if (socialMe && socialMe.socialId === effectivePlayerId && socialMe.friendCode) return;
+    const timers = [1200, 3000, 6000].map((ms) =>
+      window.setTimeout(() => {
+        void fetchSocialState(effectivePlayerId);
+      }, ms)
+    );
+    const onFocus = () => {
+      void fetchSocialState(effectivePlayerId);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [effectivePlayerId, fetchSocialState, socialMe]);
 
   // Subscribe Multiplayer WebSocket (Rooms, Matchmaking, Online Tournaments, Social & Chat)
   useEffect(() => {
@@ -2025,7 +2104,7 @@ export default function App() {
             onStartOnlineTournament={(tournamentId) =>
               multiplayerClient.startOnlineTournament(tournamentId, effectivePlayerId)
             }
-            socialMe={socialMe}
+            socialMe={effectiveSocialMe}
             friends={friends}
             blockedUsers={blockedUsers}
             incomingRequests={incomingRequests}

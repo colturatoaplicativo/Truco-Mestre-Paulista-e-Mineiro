@@ -1295,6 +1295,18 @@ async function startServer() {
   });
 
   // --- Social & Friend Code REST Endpoints (reliable fallback alongside WebSocket) ---
+  app.get('/api/social/state', (req, res) => {
+    const socialId = typeof req.query?.socialId === 'string' ? req.query.socialId.trim().slice(0, 128) : '';
+    if (!socialId) return res.status(400).json({ error: 'Identificador ausente.' });
+    ensureSocialUser({
+      socialId,
+      nickname: typeof req.query?.nickname === 'string' ? req.query.nickname : 'Jogador',
+      avatarId: typeof req.query?.avatarId === 'string' ? req.query.avatarId : 'zap_clubs',
+      rankTitle: typeof req.query?.rankTitle === 'string' ? req.query.rankTitle : 'Calouro do Boteco',
+    });
+    return res.json(getSocialStateSnapshot(socialId));
+  });
+
   app.post('/api/social/state', (req, res) => {
     const socialId = typeof req.body?.socialId === 'string' ? req.body.socialId.trim().slice(0, 128) : '';
     if (!socialId) return res.status(400).json({ error: 'Identificador ausente.' });
