@@ -53,8 +53,8 @@ export const ScoreBoardTentos: React.FC<ScoreBoardTentosProps> = ({
   activeTeamIndex = null,
 }) => {
   const threshold = getMaoEspecialThreshold(modality);
-  const t0Special = scores[0] >= threshold && scores[1] < threshold;
-  const t1Special = scores[1] >= threshold && scores[0] < threshold;
+  const t0Special = scores[0] >= threshold && scores[0] < 12 && scores[1] < threshold;
+  const t1Special = scores[1] >= threshold && scores[1] < 12 && scores[0] < threshold;
 
   return (
     <div className="w-full rounded-2xl bg-black/55 backdrop-blur-md border border-white/10 px-3 py-2 flex items-center justify-between gap-2">

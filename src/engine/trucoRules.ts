@@ -578,7 +578,7 @@ export function applyPlayCard(
     );
   }
 
-  // Trick ended with cangada -> show subtle banner
+  // Trick ended with cangada -> show subtle banner; otherwise clear previous trick banner
   if (trickWinner === 'tie') {
     intermediateState.lastBanner = {
       id: `cang_trick_${Date.now()}`,
@@ -589,6 +589,8 @@ export function applyPlayCard(
           ? 'Empatou na 1ª — quem vencer a 2ª leva!'
           : 'Empatou — vale a decisão da 1ª vaza!',
     };
+  } else {
+    intermediateState.lastBanner = null;
   }
 
   return intermediateState;
@@ -654,6 +656,7 @@ export function applyRespondTruco(
       handStake: proposedStake,
       lastTrucoTeam: callerTeam,
       pendingTruco: null,
+      lastBanner: null,
       turnDeadlineAt: Date.now() + 25000,
       passAndPlayRevealSeat: state.mode === 'pass_and_play' ? state.turnSeat : null,
     };

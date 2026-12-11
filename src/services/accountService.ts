@@ -217,16 +217,37 @@ function mergeWithGuest(loaded: UserProfileState, guest: UserProfileState, impor
 
 async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): Promise<UserProfileState> {
   if (!user.emailVerified) {
+    const today = getTodayDateKey();
     try {
       const idToken = await user.getIdToken();
       const serverProfile = await fetchServerProfileWithToken(idToken);
       if (serverProfile) {
-        return {
+        const normalized: UserProfileState = {
           ...serverProfile,
           uid: user.uid,
           email: user.email || serverProfile.email,
           isGuest: false,
+          missionsDate: today,
+          missions:
+            serverProfile.missionsDate === today && Array.isArray(serverProfile.missions)
+              ? serverProfile.missions
+              : generateDailyMissions(today),
         };
+        const unlocks = computeUnlocksForProfile(normalized);
+        normalized.unlockedThemes = unlocks.unlockedThemes;
+        normalized.unlockedBacks = unlocks.unlockedBacks;
+        normalized.unlockedAvatars = unlocks.unlockedAvatars;
+        normalized.unlockedReactions = unlocks.unlockedReactions;
+        if (!unlocks.unlockedThemes.includes(normalized.settings.tableTheme)) {
+          normalized.settings = { ...normalized.settings, tableTheme: 'verde_classico' };
+        }
+        if (!unlocks.unlockedBacks.includes(normalized.settings.cardBack)) {
+          normalized.settings = { ...normalized.settings, cardBack: 'classico' };
+        }
+        if (!unlocks.unlockedAvatars.includes(normalized.settings.avatarId)) {
+          normalized.settings = { ...normalized.settings, avatarId: 'zap_clubs' };
+        }
+        return normalized;
       }
     } catch {
       // Fallback to basic profile below

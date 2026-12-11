@@ -27,6 +27,7 @@ import {
 } from '../types/truco.ts';
 import {
   canSeatCallTruco,
+  getMaoEspecialThreshold,
   getNextTrucoValue,
   getPartnerSeat,
   getTrucoCallLabel,
@@ -208,6 +209,16 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
     }
   }, [match.currentTrickIndex, match.handNumber, match.isMaoDeFerro]);
 
+  // Close transient popovers when phase leaves active play
+  useEffect(() => {
+    if (match.phase !== 'playing') {
+      setShowPhrases(false);
+      setShowSignals(false);
+      setShowReactions(false);
+      setShowHintBox(false);
+    }
+  }, [match.phase]);
+
   // Handle Truco Impact Animation (2.5 seconds)
   useEffect(() => {
     if (!match.lastImpact) return;
@@ -344,10 +355,12 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
     return getSmartHint(match, bottomSeatIndex);
   }, [settings.smartHintEnabled, isMyTurnToPlay, match, bottomSeatIndex]);
 
+  const especialThreshold = getMaoEspecialThreshold(match.rules.modality);
   const lastCardAlert =
     bottomSeat?.hand.length === 1 && match.phase === 'playing'
       ? 'Última Carta!'
-      : match.scores[0] >= 10 || match.scores[1] >= 10
+      : match.phase === 'playing' &&
+        (match.scores[0] >= especialThreshold || match.scores[1] >= especialThreshold)
       ? 'Mão Decisiva!'
       : null;
 
@@ -1054,7 +1067,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
           <>
             {/* Truco Response Panel (positioned above the hand so your cards remain 100% visible) */}
             {isRespondingTruco && match.pendingTruco ? (
-              <div className="w-full rounded-2xl bg-[#181b20]/95 border-2 border-amber-400 p-3 shadow-2xl">
+              <div className="w-full rounded-2xl bg-[#181b20]/95 border-2 border-amber-400 p-3 shadow-2xl space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="font-display text-lg sm:text-xl font-extrabold text-amber-400 leading-tight">
@@ -1069,7 +1082,45 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                     Sua resposta
                   </span>
                 </div>
-                <div className="mt-2.5 grid grid-cols-3 gap-2">
+
+                {match.pendingTruco.partnerProposal && (
+                  <div
+                    className={`p-2.5 rounded-xl border flex items-start gap-2.5 ${
+                      match.pendingTruco.partnerProposal.decision === 'fold'
+                        ? 'bg-rose-950/50 border-rose-500/40'
+                        : 'bg-emerald-950/60 border-emerald-400/50'
+                    }`}
+                  >
+                    <span className="text-lg shrink-0">
+                      {getAvatarEmoji(match.pendingTruco.partnerProposal.partnerAvatarId)}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-xs font-extrabold text-white">
+                          {match.pendingTruco.partnerProposal.partnerName}
+                        </span>
+                        <span
+                          className={`text-[10px] font-bold ${
+                            match.pendingTruco.partnerProposal.decision === 'fold'
+                              ? 'text-rose-300'
+                              : 'text-emerald-300'
+                          }`}
+                        >
+                          {match.pendingTruco.partnerProposal.decision === 'fold'
+                            ? 'Acha arriscado'
+                            : match.pendingTruco.partnerProposal.decision === 'raise'
+                            ? 'Quer jogar e aumentar!'
+                            : 'Aceita jogar com você!'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-stone-100 mt-0.5 leading-snug">
+                        “{match.pendingTruco.partnerProposal.message}”
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1086,17 +1137,28 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                       soundEngine.playAccept();
                       onRespondTruco(bottomSeatIndex, 'accept');
                     }}
-                    className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm"
+                    className={`min-h-[44px] px-1 rounded-xl font-bold text-xs sm:text-sm ${
+                      match.pendingTruco.partnerProposal?.decision === 'accept'
+                        ? 'bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-extrabold ring-2 ring-emerald-300'
+                        : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                    }`}
                   >
-                    Aceitar
+                    {match.pendingTruco.partnerProposal &&
+                    match.pendingTruco.partnerProposal.decision !== 'fold'
+                      ? 'Sim, Aceitar!'
+                      : 'Aceitar'}
                   </button>
                   {raiseValFromPending ? (
                     <button
                       type="button"
                       onClick={() => onRespondTruco(bottomSeatIndex, 'raise')}
-                      className="min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs"
+                      className={`min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs ${
+                        match.pendingTruco.partnerProposal?.decision === 'raise'
+                          ? 'ring-2 ring-amber-200'
+                          : ''
+                      }`}
                     >
-                      Pedir {raiseValFromPending}!
+                      Pedir {getTrucoCallLabel(raiseValFromPending, match.rules.modality)}
                     </button>
                   ) : (
                     <div className="min-h-[44px] rounded-xl bg-white/5 text-stone-500 flex items-center justify-center text-xs">
@@ -1108,17 +1170,17 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
             ) : (
               /* Action Controls Row */
               <div
-                className={`flex items-center justify-between gap-2 ${
+                className={`flex flex-wrap items-center justify-between gap-2 ${
                   settings.leftHanded ? 'flex-row-reverse' : 'flex-row'
                 }`}
               >
                 {/* Secondary utility buttons */}
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                   {canCover && (
                     <button
                       type="button"
                       onClick={() => setCoverNextCard((v) => !v)}
-                      className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
+                      className={`min-h-[42px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
                         coverNextCard
                           ? 'bg-amber-500 text-stone-950 border-amber-300'
                           : 'bg-black/60 text-stone-200 border-white/15'
@@ -1135,8 +1197,9 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                       onClick={() => {
                         setShowSignals((v) => !v);
                         setShowPhrases(false);
+                        setShowReactions(false);
                       }}
-                      className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-emerald-300 text-xs font-semibold flex items-center gap-1"
+                      className="min-h-[42px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-emerald-300 text-xs font-semibold flex items-center gap-1"
                     >
                       <Sparkles className="w-4 h-4" />
                       <span>Sinais</span>
@@ -1150,7 +1213,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                       setShowSignals(false);
                       setShowReactions(false);
                     }}
-                    className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-stone-200 text-xs font-semibold flex items-center gap-1"
+                    className="min-h-[42px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-stone-200 text-xs font-semibold flex items-center gap-1"
                   >
                     <MessageSquare className="w-4 h-4" />
                     <span>{cooldownLeft > 0 ? `${cooldownLeft}s` : 'Frase'}</span>
@@ -1163,7 +1226,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                       setShowPhrases(false);
                       setShowSignals(false);
                     }}
-                    className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-amber-300 text-xs font-semibold flex items-center gap-1"
+                    className="min-h-[42px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-amber-300 text-xs font-semibold flex items-center gap-1"
                   >
                     <Smile className="w-4 h-4" />
                     <span>Reagir</span>
@@ -1174,7 +1237,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                       type="button"
                       onClick={() => setShowHintBox((v) => !v)}
                       aria-label="Dica inteligente"
-                      className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center ${
+                      className={`min-h-[42px] min-w-[42px] rounded-xl border flex items-center justify-center ${
                         showHintBox
                           ? 'bg-amber-400 text-stone-950 border-amber-200'
                           : 'bg-black/60 text-amber-300 border-white/15'
@@ -1185,15 +1248,20 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   )}
                 </div>
 
-                {/* Primary Truco CTA */}
-                <div>
+                {/* Primary Truco / Raise CTA (always visible, never clipped) */}
+                <div className="ml-auto shrink-0">
                   {canTruco && nextTrucoVal && (
                     <button
                       type="button"
                       onClick={() => onCallTruco(bottomSeatIndex)}
-                      className="min-h-[44px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-stone-950 font-display font-extrabold text-sm tracking-wide shadow-lg shadow-amber-500/25 whitespace-nowrap"
+                      className="min-h-[44px] px-4 sm:px-5 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-stone-950 font-display font-extrabold text-sm tracking-wide shadow-lg shadow-amber-500/25 whitespace-nowrap flex items-center gap-1.5"
                     >
-                      {getTrucoCallLabel(nextTrucoVal, match.rules.modality)}
+                      <Zap className="w-4 h-4" />
+                      <span>
+                        {match.handStake > (match.rules.modality === 'paulista' ? 1 : 2)
+                          ? `Aumentar · ${getTrucoCallLabel(nextTrucoVal, match.rules.modality)}`
+                          : getTrucoCallLabel(nextTrucoVal, match.rules.modality)}
+                      </span>
                     </button>
                   )}
                   {isMyTurnToPlay && !canTruco && (
@@ -1349,7 +1417,11 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   <PlayingCard
                     key={card.id}
                     card={card}
-                    hiddenBlind={match.isMaoDeFerro}
+                    hiddenBlind={
+                      match.isMaoDeFerro ||
+                      (isPassAndPlay &&
+                        (match.phase === 'hand_over' || match.passAndPlayRevealSeat !== null))
+                    }
                     modality={match.rules.modality}
                     vira={match.vira}
                     cardBack={settings.cardBack}
@@ -1576,6 +1648,14 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   className="min-h-[48px] w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-extrabold text-sm"
                 >
                   Avançar no Campeonato
+                </button>
+              ) : match.mode === 'tournament' ? (
+                <button
+                  type="button"
+                  onClick={onExitMatch}
+                  className="min-h-[48px] w-full rounded-xl bg-rose-900/70 hover:bg-rose-800 border border-rose-500/40 text-rose-100 font-display font-extrabold text-sm"
+                >
+                  Eliminado do Torneio · Voltar ao Menu
                 </button>
               ) : match.mode === 'online_tournament' ? (
                 <button

@@ -66,7 +66,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
     setFeedback(
       action === 'raise'
         ? 'Coragem de mesa! Com manilha e um 3, pedir 6 pressiona o adversário!'
-        : 'Aceito com segurança! Agora a mão vale 3 tentos.'
+        : 'Aceito com segurança! Agora a mão vale 4 tentos.'
     );
     setTimeout(() => {
       setFeedback('');
@@ -157,7 +157,7 @@ export const InteractiveTutorialModal: React.FC<InteractiveTutorialModalProps> =
             </p>
             <div className="p-3 rounded-2xl bg-black/45 border border-amber-400/50 space-y-2.5 text-center">
               <div className="font-display text-xl font-extrabold text-amber-400">TRUCO!</div>
-              <div className="text-[11px] text-stone-300">Zé da Vila pediu 3 tentos · Truco Mineiro</div>
+              <div className="text-[11px] text-stone-300">Zé da Vila pediu 4 tentos · Truco Mineiro</div>
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"

@@ -99,7 +99,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   if (!open) return null;
 
-  const hasGuestProgress = profile.isGuest && (profile.xp > 0 || profile.stats.geral.gamesPlayed > 0);
+  const hasGuestProgress =
+    profile.isGuest &&
+    (profile.xp > 0 ||
+      profile.stats.geral.gamesPlayed > 0 ||
+      profile.coins !== 100 ||
+      (profile.dailyCheckInStreak || 0) > 0 ||
+      (profile.shareRewardsClaimed || 0) > 0);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

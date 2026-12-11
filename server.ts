@@ -52,7 +52,11 @@ import {
   getPartnerSeat,
   getTotalSeats,
 } from './src/engine/trucoRules.ts';
-import { decideBotAction, getPartnerSignalReaction } from './src/engine/trucoAI.ts';
+import {
+  decideBotAction,
+  evaluateBotPartnerTrucoProposal,
+  getPartnerSignalReaction,
+} from './src/engine/trucoAI.ts';
 import {
   computeUnlocksForProfile,
   CREATOR_EMAIL,
@@ -404,6 +408,7 @@ interface RoomRecord {
   spectatorSockets?: Map<string, { name: string; ws: WebSocket }>;
   afkCount: Record<number, number>;
   lastChatAt: Record<string, number>;
+  lastActivityAt: number;
   botTimer?: NodeJS.Timeout;
   handTimer?: NodeJS.Timeout;
 }
@@ -550,6 +555,15 @@ function sanitizeMatchForPlayer(
   return {
     ...match,
     spectatorsCount,
+    pendingTruco: match.pendingTruco
+      ? {
+          ...match.pendingTruco,
+          partnerProposal:
+            viewerTeam === match.pendingTruco.respondingTeam
+              ? match.pendingTruco.partnerProposal ?? null
+              : null,
+        }
+      : null,
     seats: match.seats.map((s) => {
       const canSeeHand =
         !match.isMaoDeFerro &&
@@ -707,12 +721,14 @@ function launchTournamentMatchRoom(t: OnlineTournamentState, m: OnlineTournament
     sockets,
     afkCount: {},
     lastChatAt: {},
+    lastActivityAt: Date.now(),
   };
   rooms.set(code, room);
   scheduleRoomBotIfNeeded(room);
 }
 
 function broadcastRoom(room: RoomRecord) {
+  room.lastActivityAt = Date.now();
   const seriesDone =
     !room.match?.series ||
     (room.match.winnerTeam !== null &&
@@ -788,6 +804,7 @@ function scheduleRoomBotIfNeeded(room: RoomRecord) {
   }
 
   let actingBotSeat: number | null = null;
+  let partnerAdviceSeat: number | null = null;
   if (match.phase === 'playing') {
     if (match.seats[match.turnSeat]?.isBot) actingBotSeat = match.turnSeat;
   } else if (match.phase === 'truco_pending' && match.pendingTruco) {
@@ -798,6 +815,9 @@ function scheduleRoomBotIfNeeded(room: RoomRecord) {
     if (!teamHasHuman) {
       const botResp = match.seats.find((s) => s.team === respTeam && s.isBot);
       if (botResp) actingBotSeat = botResp.seatIndex;
+    } else if (!match.pendingTruco.partnerProposal) {
+      const botPartner = match.seats.find((s) => s.team === respTeam && s.isBot);
+      if (botPartner) partnerAdviceSeat = botPartner.seatIndex;
     }
   } else if (match.phase === 'mao_especial_decision' && match.maoEspecialTeam !== null) {
     const maoTeam = match.maoEspecialTeam;
@@ -813,6 +833,49 @@ function scheduleRoomBotIfNeeded(room: RoomRecord) {
       );
       if (botMao) actingBotSeat = botMao.seatIndex;
     }
+  }
+
+  if (partnerAdviceSeat !== null) {
+    const pIdx = partnerAdviceSeat;
+    room.botTimer = setTimeout(() => {
+      if (
+        !room.match ||
+        room.match.phase !== 'truco_pending' ||
+        !room.match.pendingTruco ||
+        room.match.pendingTruco.partnerProposal
+      ) {
+        return;
+      }
+      const partner = room.match.seats[pIdx];
+      if (!partner) return;
+      const evaluation = evaluateBotPartnerTrucoProposal(room.match, pIdx);
+      room.match = {
+        ...room.match,
+        pendingTruco: {
+          ...room.match.pendingTruco,
+          partnerProposal: {
+            seatIndex: pIdx,
+            partnerName: partner.name,
+            partnerAvatarId: partner.avatarId,
+            decision: evaluation.decision,
+            message: evaluation.message,
+          },
+        },
+        bubbles: [
+          ...room.match.bubbles.slice(-4),
+          {
+            id: `ptr_truco_${Date.now()}`,
+            seatIndex: pIdx,
+            senderName: partner.name,
+            text: evaluation.message,
+            targetTeamOnly: partner.team,
+            timestamp: Date.now(),
+          },
+        ],
+      };
+      broadcastRoom(room);
+    }, 750);
+    return;
   }
 
   if (actingBotSeat === null) return;
@@ -915,10 +978,31 @@ setInterval(() => {
         sockets,
         afkCount: {},
         lastChatAt: {},
+        lastActivityAt: Date.now(),
       };
       rooms.set(code, room);
       broadcastRoom(room);
       scheduleRoomBotIfNeeded(room);
+    }
+  }
+
+  // Prune empty inactive non-tournament rooms (> 10 minutes idle with no active sockets)
+  for (const [code, room] of rooms.entries()) {
+    const activePlayers = Array.from(room.sockets.values()).filter(
+      (s) => s.readyState === WebSocket.OPEN
+    ).length;
+    const activeSpecs = Array.from(room.spectatorSockets?.values() || []).filter(
+      (info) => info.ws.readyState === WebSocket.OPEN
+    ).length;
+    if (
+      activePlayers === 0 &&
+      activeSpecs === 0 &&
+      room.match?.mode !== 'online_tournament' &&
+      now - room.lastActivityAt > 600000
+    ) {
+      if (room.botTimer) clearTimeout(room.botTimer);
+      if (room.handTimer) clearTimeout(room.handTimer);
+      rooms.delete(code);
     }
   }
 
@@ -1626,6 +1710,7 @@ async function startServer() {
             sockets: new Map([[playerId, ws]]),
             afkCount: {},
             lastChatAt: {},
+            lastActivityAt: Date.now(),
           };
           rooms.set(code, room);
           broadcastRoom(room);
@@ -1676,12 +1761,15 @@ async function startServer() {
               if (ms) {
                 ms.connected = true;
                 ms.isBot = false;
+                ms.name = existingSeat.name;
+                room.afkCount[ms.seatIndex] = 0;
                 if (isCreator) ms.isCreator = true;
                 if (isPro) ms.isPro = true;
               }
               if (room.match.mode === 'online_tournament' && room.match.phase !== 'match_over') {
                 room.match.turnDeadlineAt = Date.now() + 30000;
               }
+              scheduleRoomBotIfNeeded(room);
             }
             broadcastRoom(room);
             return;
@@ -1724,10 +1812,36 @@ async function startServer() {
             leavingRoom.sockets.delete(attachedPlayerId);
             leavingRoom.spectatorSockets?.delete(attachedPlayerId);
             const seat = leavingRoom.lobby.seats.find((s) => s.playerId === attachedPlayerId);
-            if (seat) seat.connected = false;
-            if (leavingRoom.match) {
-              const ms = leavingRoom.match.seats.find((s) => s.playerId === attachedPlayerId);
-              if (ms) ms.connected = false;
+            if (!leavingRoom.lobby.started && seat) {
+              leavingRoom.lobby.seats[seat.seatIndex] = createEmptySeat(
+                seat.seatIndex,
+                leavingRoom.lobby.rules.format
+              );
+              if (
+                leavingRoom.lobby.swapRequest &&
+                (leavingRoom.lobby.swapRequest.fromSeat === seat.seatIndex ||
+                  leavingRoom.lobby.swapRequest.toSeat === seat.seatIndex)
+              ) {
+                leavingRoom.lobby.swapRequest = null;
+              }
+              if (leavingRoom.lobby.hostPlayerId === attachedPlayerId) {
+                const nextHost = leavingRoom.lobby.seats.find((s) => s.playerId && !s.isBot);
+                if (nextHost) {
+                  leavingRoom.lobby.hostPlayerId = nextHost.playerId;
+                } else {
+                  if (leavingRoom.botTimer) clearTimeout(leavingRoom.botTimer);
+                  if (leavingRoom.handTimer) clearTimeout(leavingRoom.handTimer);
+                  rooms.delete(code);
+                  attachedRoomCode = '';
+                  return;
+                }
+              }
+            } else {
+              if (seat) seat.connected = false;
+              if (leavingRoom.match) {
+                const ms = leavingRoom.match.seats.find((s) => s.playerId === attachedPlayerId);
+                if (ms) ms.connected = false;
+              }
             }
             broadcastRoom(leavingRoom);
           }
@@ -1859,7 +1973,11 @@ async function startServer() {
           return;
         }
 
-        if (msg.type === 'rematch' && room.match?.phase === 'match_over') {
+        if (
+          msg.type === 'rematch' &&
+          room.match?.phase === 'match_over' &&
+          room.match.mode !== 'online_tournament'
+        ) {
           const actorSeat = room.match.seats.find((s) => s.playerId === attachedPlayerId);
           if (!actorSeat) return;
           room.match = createInitialMatch({
@@ -2052,6 +2170,10 @@ async function startServer() {
         }
 
         if (msg.type === 'send_reaction') {
+          const rxKey = `rx_${attachedPlayerId}`;
+          const lastRxAt = room.lastChatAt[rxKey] || 0;
+          if (Date.now() - lastRxAt < 1500) return;
+          room.lastChatAt[rxKey] = Date.now();
           room.match = {
             ...room.match,
             reactions: [

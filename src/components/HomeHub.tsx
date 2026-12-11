@@ -1027,9 +1027,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
               <div className="flex items-center gap-2 text-amber-400">
                 <Trophy className="w-5 h-5" />
                 <h2 className="font-display text-lg font-extrabold">
-                  {tournament?.tier === 'copa_campeoes' || modalTier === 'copa_campeoes'
-                    ? 'Copa dos Campeões PRO'
-                    : 'Copa do Boteco'}
+                  {modalTier === 'copa_campeoes' ? 'Copa dos Campeões PRO' : 'Copa do Boteco'}
                 </h2>
               </div>
               <button
@@ -1041,7 +1039,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
               </button>
             </div>
 
-            {!tournament || (tournament.tier !== modalTier && !tournament.active) ? (
+            {!tournament || tournament.tier !== modalTier ? (
               <div className="mt-4 space-y-4">
                 <p className="text-xs text-stone-300 leading-relaxed">
                   {modalTier === 'copa_campeoes' ? (
@@ -1063,6 +1061,11 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                     </>
                   )}
                 </p>
+                {tournament?.active && tournament.tier !== modalTier && (
+                  <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-400/30 rounded-xl p-2.5">
+                    Você tem outro torneio em andamento. Iniciar este substituirá a chave anterior.
+                  </p>
+                )}
                 <button
                   type="button"
                   onClick={() => {

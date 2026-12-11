@@ -157,6 +157,13 @@ export interface MatchState {
     respondingTeam: 0 | 1;
     proposedStake: number;
     callerHadWeakHand: boolean;
+    partnerProposal?: {
+      seatIndex: number;
+      partnerName: string;
+      partnerAvatarId: string;
+      decision: 'accept' | 'raise' | 'fold';
+      message: string;
+    } | null;
   } | null;
   trucoCallerTeamForHand: 0 | 1 | null;
   trucoCallerHadWeakHand: boolean;

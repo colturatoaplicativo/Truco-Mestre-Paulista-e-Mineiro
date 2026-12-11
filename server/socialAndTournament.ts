@@ -429,7 +429,10 @@ export function handleSendChatMessage(
     kind,
     text: cleanText,
     mediaDataUrl: cleanMedia,
-    audioDurationSec: typeof audioDurationSec === 'number' ? Math.min(120, Math.max(1, audioDurationSec)) : undefined,
+    audioDurationSec:
+      typeof audioDurationSec === 'number' && Number.isFinite(audioDurationSec)
+        ? Math.min(120, Math.max(1, Math.round(audioDurationSec)))
+        : undefined,
     createdAt: Date.now(),
   };
 

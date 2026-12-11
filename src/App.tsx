@@ -32,12 +32,17 @@ import {
   dealNewHandState,
   getPartnerSeat,
 } from './engine/trucoRules.ts';
-import { decideBotAction, getPartnerSignalReaction } from './engine/trucoAI.ts';
+import {
+  decideBotAction,
+  evaluateBotPartnerTrucoProposal,
+  getPartnerSignalReaction,
+} from './engine/trucoAI.ts';
 import {
   computeUnlocksForProfile,
   createEmptyProStats,
   createEmptyStats,
   createGuestProfile,
+  generateDailyMissions,
   getDailyCheckInStatus,
   getRankForXp,
   getTodayDateKey,
@@ -160,16 +165,50 @@ export default function App() {
 
   const updateProfileAndSave = useCallback((updater: (prev: UserProfileState) => UserProfileState) => {
     setProfile((prev) => {
-      const next = updater(prev);
+      const today = getTodayDateKey();
+      const basePrev =
+        prev.missionsDate !== today
+          ? { ...prev, missionsDate: today, missions: generateDailyMissions(today) }
+          : prev;
+      const next = updater(basePrev);
+      if (next.missionsDate !== today) {
+        next.missionsDate = today;
+        next.missions = generateDailyMissions(today);
+      }
       const unlocks = computeUnlocksForProfile(next);
       next.unlockedThemes = unlocks.unlockedThemes;
       next.unlockedBacks = unlocks.unlockedBacks;
       next.unlockedAvatars = unlocks.unlockedAvatars;
       next.unlockedReactions = unlocks.unlockedReactions;
+      if (!unlocks.unlockedThemes.includes(next.settings.tableTheme)) {
+        next.settings = { ...next.settings, tableTheme: 'verde_classico' };
+      }
+      if (!unlocks.unlockedBacks.includes(next.settings.cardBack)) {
+        next.settings = { ...next.settings, cardBack: 'classico' };
+      }
+      if (!unlocks.unlockedAvatars.includes(next.settings.avatarId)) {
+        next.settings = { ...next.settings, avatarId: 'zap_clubs' };
+      }
       persistProfile(next);
       return next;
     });
   }, []);
+
+  // Roll over daily missions when date changes while app is open
+  useEffect(() => {
+    const checkRollover = () => {
+      const today = getTodayDateKey();
+      if (profileRef.current.missionsDate !== today) {
+        updateProfileAndSave((p) => p);
+      }
+    };
+    window.addEventListener('focus', checkRollover);
+    const interval = window.setInterval(checkRollover, 60000);
+    return () => {
+      window.removeEventListener('focus', checkRollover);
+      clearInterval(interval);
+    };
+  }, [updateProfileAndSave]);
 
   // Unlock audio on first gesture
   useEffect(() => {
@@ -245,13 +284,15 @@ export default function App() {
   useEffect(() => {
     const unsub = multiplayerClient.subscribe((ev) => {
       if (ev.type === 'connection' && ev.connected) {
-        const rankTitle = profile.activeExclusiveRank || getRankForXp(profile.xp).current.title;
+        const cur = profileRef.current;
+        const rankTitle = cur.activeExclusiveRank || getRankForXp(cur.xp).current.title;
+        const curPlayerId = cur.uid || effectivePlayerId;
         getCurrentAuthToken()
           .then((authToken) => {
             multiplayerClient.registerSocial({
-              socialId: effectivePlayerId,
-              nickname: profile.settings.nickname,
-              avatarId: profile.settings.avatarId,
+              socialId: curPlayerId,
+              nickname: cur.settings.nickname,
+              avatarId: cur.settings.avatarId,
               rankTitle,
               authToken,
             });
@@ -376,18 +417,19 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
     if (roomParam) {
+      const cur = profileRef.current;
       multiplayerClient.joinRoom({
         roomCode: roomParam,
-        playerId: effectivePlayerId,
-        name: profile.settings.nickname,
-        avatarId: profile.settings.avatarId,
-        isCreator,
-        isPro,
+        playerId: cur.uid || effectivePlayerId,
+        name: cur.settings.nickname,
+        avatarId: cur.settings.avatarId,
+        isCreator: !cur.isGuest && isCreatorEmail(cur.email),
+        isPro: isProAccount(cur),
       });
     }
 
     return unsub;
-  }, [effectivePlayerId, updateProfileAndSave, isCreator, isPro]);
+  }, [effectivePlayerId, updateProfileAndSave]);
 
   // Auto-hide non-actionable live toasts after 8s
   useEffect(() => {
@@ -429,6 +471,7 @@ export default function App() {
     }
 
     let botSeat: number | null = null;
+    let partnerAdviceSeat: number | null = null;
     if (localMatch.phase === 'playing') {
       if (localMatch.seats[localMatch.turnSeat]?.isBot) botSeat = localMatch.turnSeat;
     } else if (localMatch.phase === 'truco_pending' && localMatch.pendingTruco) {
@@ -437,6 +480,9 @@ export default function App() {
       if (!teamHasHuman) {
         const resp = localMatch.seats.find((s) => s.team === respTeam && s.isBot);
         if (resp) botSeat = resp.seatIndex;
+      } else if (!localMatch.pendingTruco.partnerProposal) {
+        const botPartner = localMatch.seats.find((s) => s.team === respTeam && s.isBot);
+        if (botPartner) partnerAdviceSeat = botPartner.seatIndex;
       }
     } else if (localMatch.phase === 'mao_especial_decision' && localMatch.maoEspecialTeam !== null) {
       const maoTeam = localMatch.maoEspecialTeam;
@@ -450,6 +496,51 @@ export default function App() {
         );
         if (pending) botSeat = pending.seatIndex;
       }
+    }
+
+    if (partnerAdviceSeat !== null) {
+      const pIdx = partnerAdviceSeat;
+      const timer = window.setTimeout(() => {
+        setLocalMatch((prev) => {
+          if (
+            !prev ||
+            prev.phase !== 'truco_pending' ||
+            !prev.pendingTruco ||
+            prev.pendingTruco.partnerProposal
+          ) {
+            return prev;
+          }
+          const partner = prev.seats[pIdx];
+          if (!partner) return prev;
+          const evaluation = evaluateBotPartnerTrucoProposal(prev, pIdx);
+          soundEngine.playSignalChime();
+          return {
+            ...prev,
+            pendingTruco: {
+              ...prev.pendingTruco,
+              partnerProposal: {
+                seatIndex: pIdx,
+                partnerName: partner.name,
+                partnerAvatarId: partner.avatarId,
+                decision: evaluation.decision,
+                message: evaluation.message,
+              },
+            },
+            bubbles: [
+              ...prev.bubbles.slice(-4),
+              {
+                id: `ptr_truco_${Date.now()}`,
+                seatIndex: pIdx,
+                senderName: partner.name,
+                text: evaluation.message,
+                targetTeamOnly: partner.team,
+                timestamp: Date.now(),
+              },
+            ],
+          };
+        });
+      }, 750);
+      return () => clearTimeout(timer);
     }
 
     if (botSeat === null) return;
@@ -580,7 +671,7 @@ export default function App() {
 
       const historyLimit = isProAccount(prev) ? 50 : 10;
       const newSummary: MatchHistorySummary = {
-        id: activeMatch.matchId,
+        id: recordKey,
         endedAt: Date.now(),
         modality: mod,
         format: activeMatch.rules.format,
@@ -715,14 +806,16 @@ export default function App() {
   const startBotsMatch = (
     mode: GameMode = 'bots',
     oppName?: string,
-    diffOverride?: BotDifficulty
+    diffOverride?: BotDifficulty,
+    rulesOverride?: MatchRulesConfig
   ) => {
     soundEngine.unlock();
+    const effectiveRules = rulesOverride || rules;
     const match = createInitialMatch({
       matchId: `${mode}_${Date.now()}`,
       mode,
-      rules,
-      seats: buildBotSeats(rules, oppName, diffOverride),
+      rules: effectiveRules,
+      seats: buildBotSeats(effectiveRules, oppName, diffOverride),
     });
     setLocalMatch(match);
   };
@@ -891,7 +984,12 @@ export default function App() {
       stages,
     };
     setTournament(newT);
-    startBotsMatch('tournament', newT.stages[0].opponentName, newT.stages[0].difficulty);
+    startBotsMatch('tournament', newT.stages[0].opponentName, newT.stages[0].difficulty, {
+      ...rules,
+      modality: newT.modality,
+      format: newT.format,
+      seriesMode: 'single',
+    });
   };
 
   const handleAdvanceTournament = () => {
@@ -926,7 +1024,12 @@ export default function App() {
       currentStage: nextIdx,
     });
     const nextStage = updatedStages[nextIdx];
-    startBotsMatch('tournament', nextStage.opponentName, nextStage.difficulty);
+    startBotsMatch('tournament', nextStage.opponentName, nextStage.difficulty, {
+      ...rules,
+      modality: tournament.modality,
+      format: tournament.format,
+      seriesMode: 'single',
+    });
   };
 
   const tournamentLabel = useMemo(() => {
@@ -1283,7 +1386,17 @@ export default function App() {
       multiplayerClient.listOnlineTournaments();
     }
     if (localMatch?.mode === 'tournament' && localMatch.phase === 'match_over' && localMatch.winnerTeam !== 0) {
-      setTournament(null);
+      setTournament((prevT) =>
+        prevT
+          ? {
+              ...prevT,
+              active: false,
+              stages: prevT.stages.map((s, i) =>
+                i === prevT.currentStage ? { ...s, completed: true, won: false } : s
+              ),
+            }
+          : null
+      );
     }
     setLocalMatch(null);
   };
@@ -1487,9 +1600,14 @@ export default function App() {
             onStartTournament={startTournament}
             tournament={tournament}
             onContinueTournamentMatch={() => {
-              if (!tournament) return;
+              if (!tournament || !tournament.active) return;
               const st = tournament.stages[tournament.currentStage];
-              startBotsMatch('tournament', st.opponentName, st.difficulty);
+              startBotsMatch('tournament', st.opponentName, st.difficulty, {
+                ...rules,
+                modality: tournament.modality,
+                format: tournament.format,
+                seriesMode: 'single',
+              });
             }}
             onResetTournament={() => setTournament(null)}
             queueWaiting={queueWaiting}

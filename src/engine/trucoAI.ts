@@ -175,9 +175,23 @@ export function decideBotAction(
       const alreadyWonFirst = state.trickWinners[0] === seat.team;
 
       const strongCall = manilhasCount >= 1 || (alreadyWonFirst && maxPower >= 9);
-      const bluffChance = diff === 'blefeiro' ? 0.28 : diff === 'experiente' ? 0.1 : 0.04;
+      const isAlreadyRaised = state.handStake > (state.rules.modality === 'paulista' ? 1 : 2);
+      const bluffChance = isAlreadyRaised
+        ? diff === 'blefeiro'
+          ? 0.08
+          : 0.02
+        : diff === 'blefeiro'
+        ? 0.28
+        : diff === 'experiente'
+        ? 0.1
+        : 0.04;
+      const callChance = isAlreadyRaised
+        ? manilhasCount >= 2 || (manilhasCount >= 1 && alreadyWonFirst)
+          ? 0.35
+          : 0.12
+        : 0.52;
 
-      if ((strongCall && Math.random() < 0.52) || Math.random() < bluffChance) {
+      if ((strongCall && Math.random() < callChance) || Math.random() < bluffChance) {
         return { type: 'call_truco' };
       }
     }
@@ -218,4 +232,57 @@ export function getPartnerSignalReaction(signal: SecretSignalType): string {
     case 'fraca':
       return 'Aceno leve: "Entendi, jogo pesado agora."';
   }
+}
+
+export function evaluateBotPartnerTrucoProposal(
+  state: MatchState,
+  partnerSeatIndex: number
+): {
+  decision: 'accept' | 'raise' | 'fold';
+  message: string;
+} {
+  const seat = state.seats[partnerSeatIndex];
+  if (!seat || seat.hand.length === 0 || !state.pendingTruco) {
+    return {
+      decision: 'accept',
+      message: 'Bora jogar, parceiro! Você aceita encarar?',
+    };
+  }
+
+  const sorted = sortCardsByPower(seat.hand, state);
+  const maxPower = getCardPower(sorted[sorted.length - 1], state.rules.modality, state.vira);
+  const avgPower =
+    seat.hand.reduce((acc, c) => acc + getCardPower(c, state.rules.modality, state.vira), 0) /
+    seat.hand.length;
+  const manilhasCount = seat.hand.filter((c) =>
+    isManilha(c, state.rules.modality, state.vira)
+  ).length;
+  const alreadyWonFirst = state.trickWinners[0] === seat.team;
+  const canRaise =
+    getNextTrucoValue(state.pendingTruco.proposedStake, state.rules.modality) !== null;
+
+  if (manilhasCount >= 2 || (manilhasCount >= 1 && (alreadyWonFirst || maxPower >= 10))) {
+    if (canRaise) {
+      return {
+        decision: 'raise',
+        message: 'Bora jogar, parceiro! Tô muito forte — aceita ir ou quer aumentar?',
+      };
+    }
+    return {
+      decision: 'accept',
+      message: 'Bora jogar, parceiro! Tô armado aqui, você aceita ir pro jogo?',
+    };
+  }
+
+  if (manilhasCount >= 1 || maxPower >= 9 || alreadyWonFirst || avgPower >= 7.5) {
+    return {
+      decision: 'accept',
+      message: 'Bora jogar, parceiro! Tenho cartas boas — você aceita jogar?',
+    };
+  }
+
+  return {
+    decision: 'fold',
+    message: 'Parceiro, tô com mão fraca aqui... prefere correr ou você garante?',
+  };
 }
