@@ -23,9 +23,14 @@ import {
   UserProfileState,
 } from './src/types/truco.ts';
 import {
+  addFriendByCodeCore,
   advanceOnlineTournamentWinner,
   broadcastTournamentsList,
   createOnlineTournament,
+  ensureSocialUser,
+  findUserByFriendCode,
+  getSocialStateSnapshot,
+  handleAddFriendByCode,
   handleBlockUser,
   handleDeleteChatMessage,
   handleDismissNotification,
@@ -42,6 +47,8 @@ import {
   onlineSocketsBySocialId,
   populateAndStartOnlineTournament,
   registerSocialPresence,
+  searchSocialUsers,
+  sendFriendRequestCore,
 } from './server/socialAndTournament.ts';
 import {
   advanceSeriesNextGame,
@@ -229,7 +236,21 @@ function saveStoreGrants() {
   }
 }
 
+function syncAccountToSocial(acc: StoredAccount) {
+  const rankTitle =
+    acc.profile.activeExclusiveRank || getRankForXp(acc.profile.xp || 0).current.title;
+  ensureSocialUser({
+    socialId: acc.uid,
+    nickname: acc.profile.settings?.nickname || 'Jogador',
+    avatarId: acc.profile.settings?.avatarId || 'zap_clubs',
+    rankTitle,
+  });
+}
+
 loadAccounts();
+for (const acc of accountsByEmail.values()) {
+  syncAccountToSocial(acc);
+}
 
 function hashPassword(password: string, salt: string): string {
   return crypto.scryptSync(password, salt, 64).toString('hex');
@@ -1163,6 +1184,7 @@ async function startServer() {
     };
     accountsByEmail.set(cleanEmail, account);
     saveAccounts();
+    syncAccountToSocial(account);
     const token = signToken(uid, cleanEmail);
     return res.json({ token, profile });
   });
@@ -1178,6 +1200,7 @@ async function startServer() {
       return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
     }
     account.profile = sanitizeProfilePayload(account.profile, account.uid, account.email, account.profile);
+    syncAccountToSocial(account);
     const token = signToken(account.uid, account.email);
     return res.json({ token, profile: account.profile });
   });
@@ -1267,7 +1290,77 @@ async function startServer() {
       );
     }
     saveAccounts();
+    syncAccountToSocial(account);
     return res.json({ profile: account.profile });
+  });
+
+  // --- Social & Friend Code REST Endpoints (reliable fallback alongside WebSocket) ---
+  app.post('/api/social/state', (req, res) => {
+    const socialId = typeof req.body?.socialId === 'string' ? req.body.socialId.trim().slice(0, 128) : '';
+    if (!socialId) return res.status(400).json({ error: 'Identificador ausente.' });
+    ensureSocialUser({
+      socialId,
+      nickname: typeof req.body?.nickname === 'string' ? req.body.nickname : 'Jogador',
+      avatarId: typeof req.body?.avatarId === 'string' ? req.body.avatarId : 'zap_clubs',
+      rankTitle: typeof req.body?.rankTitle === 'string' ? req.body.rankTitle : 'Calouro do Boteco',
+    });
+    return res.json(getSocialStateSnapshot(socialId));
+  });
+
+  app.post('/api/social/search', (req, res) => {
+    const socialId = typeof req.body?.socialId === 'string' ? req.body.socialId.trim().slice(0, 128) : '';
+    const query = typeof req.body?.query === 'string' ? req.body.query : '';
+    return res.json({ results: searchSocialUsers(socialId, query) });
+  });
+
+  app.post('/api/social/add-by-code', (req, res) => {
+    const socialId = typeof req.body?.socialId === 'string' ? req.body.socialId.trim().slice(0, 128) : '';
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    if (!socialId) return res.status(400).json({ error: 'Identificador ausente.' });
+    ensureSocialUser({
+      socialId,
+      nickname: typeof req.body?.nickname === 'string' ? req.body.nickname : 'Jogador',
+      avatarId: typeof req.body?.avatarId === 'string' ? req.body.avatarId : 'zap_clubs',
+      rankTitle: typeof req.body?.rankTitle === 'string' ? req.body.rankTitle : 'Calouro do Boteco',
+    });
+    const result = addFriendByCodeCore(socialId, code);
+    const state = getSocialStateSnapshot(socialId);
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error, state });
+    }
+    return res.json({ ok: true, message: result.message, target: result.target, state });
+  });
+
+  app.post('/api/social/request', (req, res) => {
+    const socialId = typeof req.body?.socialId === 'string' ? req.body.socialId.trim().slice(0, 128) : '';
+    const targetSocialId =
+      typeof req.body?.targetSocialId === 'string' ? req.body.targetSocialId.trim().slice(0, 128) : '';
+    if (!socialId || !targetSocialId) {
+      return res.status(400).json({ error: 'Dados incompletos.' });
+    }
+    ensureSocialUser({
+      socialId,
+      nickname: typeof req.body?.nickname === 'string' ? req.body.nickname : 'Jogador',
+      avatarId: typeof req.body?.avatarId === 'string' ? req.body.avatarId : 'zap_clubs',
+      rankTitle: typeof req.body?.rankTitle === 'string' ? req.body.rankTitle : 'Calouro do Boteco',
+    });
+    const result = sendFriendRequestCore(socialId, targetSocialId);
+    const state = getSocialStateSnapshot(socialId);
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error, state });
+    }
+    return res.json({ ok: true, message: result.message, state });
+  });
+
+  app.post('/api/social/respond', (req, res) => {
+    const socialId = typeof req.body?.socialId === 'string' ? req.body.socialId.trim().slice(0, 128) : '';
+    const requestId = typeof req.body?.requestId === 'string' ? req.body.requestId.trim() : '';
+    const accept = Boolean(req.body?.accept);
+    if (!socialId || !requestId) {
+      return res.status(400).json({ error: 'Dados incompletos.' });
+    }
+    handleRespondFriendRequest(socialId, requestId, accept);
+    return res.json({ ok: true, state: getSocialStateSnapshot(socialId) });
   });
 
   // Public Leaderboard (non-PII fields only)
@@ -1852,7 +1945,11 @@ async function startServer() {
 
         // --- Social & Chat Events ---
         if (msg.type === 'register_social') {
-          attachedSocialId = String(msg.socialId || '').slice(0, 128);
+          const nextSocialId = String(msg.socialId || '').trim().slice(0, 128);
+          if (attachedSocialId && attachedSocialId !== nextSocialId) {
+            markSocialOffline(attachedSocialId);
+          }
+          attachedSocialId = nextSocialId;
           registerSocialPresence(ws, {
             socialId: attachedSocialId,
             nickname: String(msg.nickname || 'Jogador'),
@@ -1877,40 +1974,60 @@ async function startServer() {
           broadcastTournamentsList(ws);
           return;
         }
+        const getActorSocialId = (): string => {
+          if (attachedSocialId) return attachedSocialId;
+          const fallbackId = String(msg.socialId || '').trim().slice(0, 128);
+          if (fallbackId) {
+            attachedSocialId = fallbackId;
+            onlineSocketsBySocialId.set(fallbackId, ws);
+            ensureSocialUser({
+              socialId: fallbackId,
+              nickname: String(msg.nickname || 'Jogador'),
+              avatarId: String(msg.avatarId || 'zap_clubs'),
+              rankTitle: String(msg.rankTitle || 'Calouro do Boteco'),
+              online: true,
+            });
+          }
+          return attachedSocialId;
+        };
         if (msg.type === 'search_users') {
-          handleSearchUsers(ws, attachedSocialId || String(msg.socialId || ''), String(msg.query || ''));
+          handleSearchUsers(ws, getActorSocialId(), String(msg.query || ''));
           return;
         }
         if (msg.type === 'send_friend_request') {
-          handleSendFriendRequest(ws, attachedSocialId, String(msg.targetSocialId || ''));
+          handleSendFriendRequest(ws, getActorSocialId(), String(msg.targetSocialId || ''));
+          return;
+        }
+        if (msg.type === 'add_friend_by_code') {
+          handleAddFriendByCode(ws, getActorSocialId(), String(msg.code || ''));
           return;
         }
         if (msg.type === 'respond_friend_request') {
-          handleRespondFriendRequest(attachedSocialId, String(msg.requestId || ''), Boolean(msg.accept));
+          handleRespondFriendRequest(getActorSocialId(), String(msg.requestId || ''), Boolean(msg.accept));
           return;
         }
         if (msg.type === 'dismiss_notification') {
-          handleDismissNotification(attachedSocialId, String(msg.notificationId || ''));
+          handleDismissNotification(getActorSocialId(), String(msg.notificationId || ''));
           return;
         }
         if (msg.type === 'block_user') {
-          handleBlockUser(attachedSocialId, String(msg.targetId || ''));
+          handleBlockUser(getActorSocialId(), String(msg.targetId || ''));
           return;
         }
         if (msg.type === 'unblock_user') {
-          handleUnblockUser(attachedSocialId, String(msg.targetId || ''));
+          handleUnblockUser(getActorSocialId(), String(msg.targetId || ''));
           return;
         }
         if (msg.type === 'invite_friend_to_room') {
-          handleInviteFriendToRoom(attachedSocialId, String(msg.friendId || ''), String(msg.roomCode || ''));
+          handleInviteFriendToRoom(getActorSocialId(), String(msg.friendId || ''), String(msg.roomCode || ''));
           return;
         }
         if (msg.type === 'get_chat_history') {
-          handleGetChatHistory(ws, attachedSocialId, String(msg.friendId || ''));
+          handleGetChatHistory(ws, getActorSocialId(), String(msg.friendId || ''));
           return;
         }
         if (msg.type === 'send_chat_message') {
-          handleSendChatMessage(ws, attachedSocialId, {
+          handleSendChatMessage(ws, getActorSocialId(), {
             recipientId: String(msg.recipientId || ''),
             kind: msg.kind,
             text: msg.text,
@@ -1921,7 +2038,7 @@ async function startServer() {
         }
         if (msg.type === 'edit_chat_message') {
           handleEditChatMessage(
-            attachedSocialId,
+            getActorSocialId(),
             String(msg.recipientId || ''),
             String(msg.messageId || ''),
             String(msg.text || '')
@@ -1930,7 +2047,7 @@ async function startServer() {
         }
         if (msg.type === 'delete_chat_message') {
           handleDeleteChatMessage(
-            attachedSocialId,
+            getActorSocialId(),
             String(msg.recipientId || ''),
             String(msg.messageId || '')
           );
@@ -2072,7 +2189,15 @@ async function startServer() {
           const cleanCode = String(roomCode || '').trim().toUpperCase();
           const room = rooms.get(cleanCode);
           if (!room) {
-            ws.send(JSON.stringify({ type: 'error', message: 'Sala não encontrada ou encerrada.' }));
+            const friendMatch = findUserByFriendCode(cleanCode);
+            ws.send(
+              JSON.stringify({
+                type: 'error',
+                message: friendMatch
+                  ? `Esse código (${friendMatch.friendCode}) é um Código de Amizade! Vá na aba Amigos para adicionar ${friendMatch.nickname}.`
+                  : 'Sala não encontrada ou encerrada.',
+              })
+            );
             return;
           }
           const incomingId = String(playerId || '');

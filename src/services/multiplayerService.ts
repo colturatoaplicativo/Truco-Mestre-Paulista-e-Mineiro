@@ -31,6 +31,7 @@ export type MultiplayerEvent =
     }
   | { type: 'social_search_results'; results: SocialUserDirectoryItem[] }
   | { type: 'social_error'; message: string }
+  | { type: 'social_feedback'; message: string }
   | { type: 'friend_notification'; notification: FriendNotification }
   | { type: 'chat_history'; friendId: string; messages: ChatMessage[] }
   | { type: 'chat_message_new'; message: ChatMessage }
@@ -264,32 +265,36 @@ class MultiplayerClient {
     this.send({ type: 'search_users', socialId, query });
   }
 
-  public sendFriendRequest(targetSocialId: string) {
-    this.send({ type: 'send_friend_request', targetSocialId });
+  public sendFriendRequest(targetSocialId: string, socialId?: string) {
+    this.send({ type: 'send_friend_request', targetSocialId, socialId });
   }
 
-  public respondFriendRequest(requestId: string, accept: boolean) {
-    this.send({ type: 'respond_friend_request', requestId, accept });
+  public addFriendByCode(code: string, socialId?: string) {
+    this.send({ type: 'add_friend_by_code', code, socialId });
   }
 
-  public dismissNotification(notificationId: string) {
-    this.send({ type: 'dismiss_notification', notificationId });
+  public respondFriendRequest(requestId: string, accept: boolean, socialId?: string) {
+    this.send({ type: 'respond_friend_request', requestId, accept, socialId });
   }
 
-  public blockUser(targetId: string) {
-    this.send({ type: 'block_user', targetId });
+  public dismissNotification(notificationId: string, socialId?: string) {
+    this.send({ type: 'dismiss_notification', notificationId, socialId });
   }
 
-  public unblockUser(targetId: string) {
-    this.send({ type: 'unblock_user', targetId });
+  public blockUser(targetId: string, socialId?: string) {
+    this.send({ type: 'block_user', targetId, socialId });
   }
 
-  public inviteFriendToRoom(friendId: string, roomCode: string) {
-    this.send({ type: 'invite_friend_to_room', friendId, roomCode });
+  public unblockUser(targetId: string, socialId?: string) {
+    this.send({ type: 'unblock_user', targetId, socialId });
   }
 
-  public getChatHistory(friendId: string) {
-    this.send({ type: 'get_chat_history', friendId });
+  public inviteFriendToRoom(friendId: string, roomCode: string, socialId?: string) {
+    this.send({ type: 'invite_friend_to_room', friendId, roomCode, socialId });
+  }
+
+  public getChatHistory(friendId: string, socialId?: string) {
+    this.send({ type: 'get_chat_history', friendId, socialId });
   }
 
   public sendChatMessage(params: {
@@ -298,16 +303,17 @@ class MultiplayerClient {
     text?: string;
     mediaDataUrl?: string;
     audioDurationSec?: number;
+    socialId?: string;
   }) {
     this.send({ type: 'send_chat_message', ...params });
   }
 
-  public editChatMessage(recipientId: string, messageId: string, text: string) {
-    this.send({ type: 'edit_chat_message', recipientId, messageId, text });
+  public editChatMessage(recipientId: string, messageId: string, text: string, socialId?: string) {
+    this.send({ type: 'edit_chat_message', recipientId, messageId, text, socialId });
   }
 
-  public deleteChatMessage(recipientId: string, messageId: string) {
-    this.send({ type: 'delete_chat_message', recipientId, messageId });
+  public deleteChatMessage(recipientId: string, messageId: string, socialId?: string) {
+    this.send({ type: 'delete_chat_message', recipientId, messageId, socialId });
   }
 
   // --- Online Tournaments ---

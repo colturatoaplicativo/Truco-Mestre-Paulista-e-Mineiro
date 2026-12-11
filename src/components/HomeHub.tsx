@@ -113,10 +113,13 @@ interface HomeHubProps {
   notifications: FriendNotification[];
   searchResults: SocialUserDirectoryItem[];
   socialError: string;
+  socialFeedback?: string;
+  initialFriendCode?: string;
   activeChatFriendId: string | null;
   chatMessages: ChatMessage[];
   onSelectChatFriend: (friendId: string | null) => void;
   onSearchUsers: (query: string) => void;
+  onAddFriendByCode: (code: string) => void;
   onSendFriendRequest: (targetSocialId: string) => void;
   onRespondFriendRequest: (requestId: string, accept: boolean) => void;
   onDismissNotification: (notificationId: string) => void;
@@ -193,10 +196,13 @@ export const HomeHub: React.FC<HomeHubProps> = ({
   notifications,
   searchResults,
   socialError,
+  socialFeedback = '',
+  initialFriendCode = '',
   activeChatFriendId,
   chatMessages,
   onSelectChatFriend,
   onSearchUsers,
+  onAddFriendByCode,
   onSendFriendRequest,
   onRespondFriendRequest,
   onDismissNotification,
@@ -1009,10 +1015,13 @@ export const HomeHub: React.FC<HomeHubProps> = ({
             notifications={notifications}
             searchResults={searchResults}
             socialError={socialError}
+            socialFeedback={socialFeedback}
+            initialFriendCode={initialFriendCode}
             activeChatFriendId={activeChatFriendId}
             messages={chatMessages}
             onSelectChatFriend={onSelectChatFriend}
             onSearchUsers={onSearchUsers}
+            onAddFriendByCode={onAddFriendByCode}
             onSendFriendRequest={onSendFriendRequest}
             onRespondFriendRequest={onRespondFriendRequest}
             onDismissNotification={onDismissNotification}

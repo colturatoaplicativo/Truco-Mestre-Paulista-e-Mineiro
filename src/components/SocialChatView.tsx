@@ -11,6 +11,7 @@ import {
   Pencil,
   Search,
   Send,
+  Share2,
   ShieldOff,
   Square,
   Trash2,
@@ -36,11 +37,14 @@ interface SocialChatViewProps {
   notifications: FriendNotification[];
   searchResults: SocialUserDirectoryItem[];
   socialError: string;
+  socialFeedback?: string;
+  initialFriendCode?: string;
   activeChatFriendId: string | null;
   messages: ChatMessage[];
   currentLobbyCode?: string;
   onSelectChatFriend: (friendId: string | null) => void;
   onSearchUsers: (query: string) => void;
+  onAddFriendByCode: (code: string) => void;
   onSendFriendRequest: (targetSocialId: string) => void;
   onRespondFriendRequest: (requestId: string, accept: boolean) => void;
   onDismissNotification: (notificationId: string) => void;
@@ -96,6 +100,34 @@ async function compressImageToDataUrl(file: File): Promise<string> {
   });
 }
 
+async function safeCopyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback for iframes or restricted contexts
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    textarea.style.left = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export const SocialChatView: React.FC<SocialChatViewProps> = ({
   playerId,
   me,
@@ -106,11 +138,14 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
   notifications,
   searchResults,
   socialError,
+  socialFeedback = '',
+  initialFriendCode = '',
   activeChatFriendId,
   messages,
   currentLobbyCode,
   onSelectChatFriend,
   onSearchUsers,
+  onAddFriendByCode,
   onSendFriendRequest,
   onRespondFriendRequest,
   onDismissNotification,
@@ -122,8 +157,10 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
   onEditChatMessage,
   onDeleteChatMessage,
 }) => {
+  const [friendCodeInput, setFriendCodeInput] = useState(initialFriendCode);
   const [searchQuery, setSearchQuery] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [sharedLinkFeedback, setSharedLinkFeedback] = useState('');
   const [textInput, setTextInput] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
@@ -142,8 +179,17 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
   const getAvatar = (id: string) => AVATAR_OPTIONS.find((a) => a.id === id)?.symbol || '♣️';
 
   useEffect(() => {
-    onSearchUsers('');
-  }, []);
+    if (initialFriendCode) {
+      setFriendCodeInput(initialFriendCode);
+    }
+  }, [initialFriendCode]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      onSearchUsers(searchQuery);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -162,9 +208,41 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
 
   const copyFriendCode = async () => {
     if (!me?.friendCode) return;
-    await navigator.clipboard?.writeText(me.friendCode);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
+    const ok = await safeCopyToClipboard(me.friendCode);
+    if (ok) {
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2200);
+    } else {
+      setSharedLinkFeedback(`Seu código é ${me.friendCode} (selecione para copiar).`);
+      setTimeout(() => setSharedLinkFeedback(''), 3500);
+    }
+  };
+
+  const shareFriendInvite = async () => {
+    if (!me?.friendCode) return;
+    const inviteUrl = `${window.location.origin}${window.location.pathname}?amigo=${encodeURIComponent(
+      me.friendCode
+    )}`;
+    const shareText = `Me adicione no Truco Mestre! Meu Código de Amizade é ${me.friendCode}: ${inviteUrl}`;
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: 'Truco Mestre — Código de Amizade',
+          text: `Me adicione como amigo! Código: ${me.friendCode}`,
+          url: inviteUrl,
+        });
+        return;
+      } catch {
+        // Fallback to copy
+      }
+    }
+    const copied = await safeCopyToClipboard(shareText);
+    setSharedLinkFeedback(
+      copied
+        ? `Convite com código ${me.friendCode} copiado para compartilhar!`
+        : `Compartilhe o código ${me.friendCode} com seu amigo!`
+    );
+    setTimeout(() => setSharedLinkFeedback(''), 3200);
   };
 
   const handleSendText = (e: React.FormEvent) => {
@@ -484,33 +562,82 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
   return (
     <div className="space-y-5 pb-24">
       {/* My Friend Code */}
-      <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 flex items-center justify-between gap-3">
+      <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="text-xs text-stone-400">Seu Código de Amizade</div>
-          <div className="font-mono-tab text-xl font-extrabold text-emerald-400">
-            {me?.friendCode || '...'}
+          <div className="font-mono-tab text-2xl font-extrabold text-emerald-400 tracking-wider select-all">
+            {me?.friendCode || 'Carregando...'}
+          </div>
+          <div className="text-[11px] text-stone-400 mt-0.5">
+            Envie para seus amigos ou digite o código deles abaixo.
           </div>
         </div>
-        <button
-          type="button"
-          onClick={copyFriendCode}
-          className="min-h-[44px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5"
-        >
-          {copiedCode ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-          <span>{copiedCode ? 'Copiado!' : 'Copiar Código'}</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={!me?.friendCode}
+            onClick={copyFriendCode}
+            className="min-h-[44px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-50 text-xs font-bold text-white flex items-center gap-1.5"
+          >
+            {copiedCode ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+            <span>{copiedCode ? 'Copiado!' : 'Copiar'}</span>
+          </button>
+          <button
+            type="button"
+            disabled={!me?.friendCode}
+            onClick={shareFriendInvite}
+            className="min-h-[44px] px-3.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 disabled:opacity-50 border border-emerald-400/35 text-xs font-bold text-emerald-300 flex items-center gap-1.5"
+          >
+            <Share2 className="w-4 h-4" />
+            <span>Compartilhar</span>
+          </button>
+        </div>
       </section>
 
       {socialError && (
-        <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200">
+        <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200 font-medium">
           {socialError}
         </div>
       )}
-      {invitedFeedback && (
-        <div className="p-3 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-xs text-emerald-200">
-          {invitedFeedback}
+      {(socialFeedback || invitedFeedback || sharedLinkFeedback) && (
+        <div className="p-3 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-xs text-emerald-200 font-medium">
+          {socialFeedback || invitedFeedback || sharedLinkFeedback}
         </div>
       )}
+
+      {/* Quick 1-Tap Add by Friend Code */}
+      <section className="p-4 rounded-2xl bg-[#181b20] border border-emerald-500/25 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-white font-display font-bold text-sm">
+            <UserPlus className="w-4 h-4 text-emerald-400" />
+            <span>Adicionar por Código</span>
+          </div>
+          <span className="text-[11px] text-stone-400">Ex: TR4766</span>
+        </div>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onAddFriendByCode(friendCodeInput);
+          }}
+          className="flex items-center gap-2"
+        >
+          <input
+            type="text"
+            value={friendCodeInput}
+            onChange={(e) => setFriendCodeInput(e.target.value.toUpperCase())}
+            placeholder="Digite o código TR do amigo..."
+            maxLength={12}
+            className="flex-1 h-11 px-3.5 rounded-xl bg-black/55 border border-white/15 font-mono-tab text-sm font-bold tracking-wider text-white uppercase placeholder:normal-case placeholder:font-sans placeholder:tracking-normal placeholder:font-normal focus:outline-none focus:border-emerald-400"
+          />
+          <button
+            type="submit"
+            disabled={!friendCodeInput.trim()}
+            className="min-h-[44px] px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-white/10 disabled:text-stone-500 text-stone-950 font-extrabold text-xs shrink-0"
+          >
+            Adicionar
+          </button>
+        </form>
+      </section>
 
       {/* Notifications & Pending Friend Requests */}
       {(incomingRequests.length > 0 || notifications.length > 0) && (
@@ -588,11 +715,11 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
         </section>
       )}
 
-      {/* Search & Add People */}
+      {/* Search Players Directory */}
       <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 space-y-3">
         <div className="flex items-center gap-2 text-white font-display font-bold text-sm">
-          <UserPlus className="w-4 h-4 text-emerald-400" />
-          <span>Adicionar Jogadores</span>
+          <Search className="w-4 h-4 text-emerald-400" />
+          <span>Buscar Jogadores</span>
         </div>
 
         <form
@@ -609,12 +736,12 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Buscar por apelido ou código (TR...)"
-              className="w-full h-11 pl-9 pr-3 rounded-xl bg-black/50 border border-white/15 text-xs text-white"
+              className="w-full h-11 pl-9 pr-3 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
             />
           </div>
           <button
             type="submit"
-            className="min-h-[44px] px-4 rounded-xl bg-emerald-500 text-stone-950 font-bold text-xs"
+            className="min-h-[44px] px-4 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs"
           >
             Buscar
           </button>
@@ -623,7 +750,9 @@ export const SocialChatView: React.FC<SocialChatViewProps> = ({
         <div className="space-y-2 max-h-56 overflow-y-auto">
           {searchResults.length === 0 ? (
             <div className="text-xs text-stone-400 py-2">
-              Nenhum jogador encontrado para esta busca. Peça o código TR do seu amigo!
+              {searchQuery.trim()
+                ? 'Nenhum jogador encontrado para esta busca. Use "Adicionar por Código" acima com o código exato do seu amigo!'
+                : 'Outros jogadores aparecerão aqui assim que entrarem no aplicativo.'}
             </div>
           ) : (
             searchResults.map((u) => {

@@ -68,9 +68,53 @@ loadSocialStore();
 export const onlineSocketsBySocialId = new Map<string, WebSocket>();
 export const onlineTournaments = new Map<string, OnlineTournamentState>();
 
+export function normalizeFriendCodeInput(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s#\-_]+/g, '');
+}
+
+function isFriendCodeTaken(code: string, excludeSocialId?: string): boolean {
+  return Object.values(socialStore.users).some(
+    (u) => u.socialId !== excludeSocialId && normalizeFriendCodeInput(u.friendCode) === code
+  );
+}
+
 function makeFriendCode(socialId: string): string {
   const hash = crypto.createHash('sha1').update(socialId).digest('hex').toUpperCase();
-  return `TR${hash.slice(0, 4)}`;
+  const primary = `TR${hash.slice(0, 4)}`;
+  if (!isFriendCodeTaken(primary, socialId)) return primary;
+
+  for (let offset = 1; offset <= hash.length - 4; offset++) {
+    const candidate = `TR${hash.slice(offset, offset + 4)}`;
+    if (!isFriendCodeTaken(candidate, socialId)) return candidate;
+  }
+
+  for (let i = 0; i < 20; i++) {
+    const rand = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const candidate = `TR${rand}`;
+    if (!isFriendCodeTaken(candidate, socialId)) return candidate;
+  }
+  return `TR${hash.slice(0, 6)}`;
+}
+
+export function findUserByFriendCode(rawCode: string): SocialUserDirectoryItem | null {
+  const clean = normalizeFriendCodeInput(rawCode);
+  if (!clean) return null;
+  const users = Object.values(socialStore.users);
+
+  // Exact normalized match (e.g. TR4766)
+  const exact = users.find((u) => normalizeFriendCodeInput(u.friendCode) === clean);
+  if (exact) return exact;
+
+  // If user omitted the "TR" prefix and typed 4 hex/alphanumeric chars (e.g. 4766)
+  if (!clean.startsWith('TR') && clean.length === 4) {
+    const prefixed = `TR${clean}`;
+    const byPrefixed = users.find((u) => normalizeFriendCodeInput(u.friendCode) === prefixed);
+    if (byPrefixed) return byPrefixed;
+  }
+  return null;
 }
 
 function getConversationId(idA: string, idB: string): string {
@@ -93,24 +137,44 @@ function sendWs(ws: WebSocket | undefined, payload: object) {
   }
 }
 
+export function ensureSocialUser(data: {
+  socialId: string;
+  nickname: string;
+  avatarId: string;
+  rankTitle: string;
+  online?: boolean;
+}): SocialUserDirectoryItem | null {
+  const socialId = String(data.socialId || '').trim().slice(0, 128);
+  if (!socialId) return null;
+
+  const existing = socialStore.users[socialId];
+  const assignedCode =
+    existing?.friendCode && !isFriendCodeTaken(normalizeFriendCodeInput(existing.friendCode), socialId)
+      ? normalizeFriendCodeInput(existing.friendCode)
+      : makeFriendCode(socialId);
+
+  const updated: SocialUserDirectoryItem = {
+    socialId,
+    friendCode: assignedCode,
+    nickname: String(data.nickname || existing?.nickname || 'Jogador').slice(0, 24),
+    avatarId: String(data.avatarId || existing?.avatarId || 'zap_clubs').slice(0, 32),
+    rankTitle: String(data.rankTitle || existing?.rankTitle || 'Calouro do Boteco').slice(0, 48),
+    online: typeof data.online === 'boolean' ? data.online : onlineSocketsBySocialId.has(socialId),
+  };
+
+  socialStore.users[socialId] = updated;
+  saveSocialStore();
+  return updated;
+}
+
 export function registerSocialPresence(
   ws: WebSocket,
   data: { socialId: string; nickname: string; avatarId: string; rankTitle: string }
 ) {
-  const socialId = String(data.socialId || '').slice(0, 128);
+  const socialId = String(data.socialId || '').trim().slice(0, 128);
   if (!socialId) return;
   onlineSocketsBySocialId.set(socialId, ws);
-
-  const existing = socialStore.users[socialId];
-  socialStore.users[socialId] = {
-    socialId,
-    friendCode: existing?.friendCode || makeFriendCode(socialId),
-    nickname: String(data.nickname || 'Jogador').slice(0, 24),
-    avatarId: String(data.avatarId || 'zap_clubs').slice(0, 32),
-    rankTitle: String(data.rankTitle || 'Calouro do Boteco').slice(0, 48),
-    online: true,
-  };
-  saveSocialStore();
+  ensureSocialUser({ ...data, socialId, online: true });
   emitSocialState(socialId);
 }
 
@@ -122,9 +186,10 @@ export function markSocialOffline(socialId: string) {
   }
 }
 
-export function emitSocialState(socialId: string) {
-  const ws = onlineSocketsBySocialId.get(socialId);
-  if (!ws) return;
+export function getSocialStateSnapshot(socialId: string) {
+  const me = socialStore.users[socialId]
+    ? { ...socialStore.users[socialId], online: onlineSocketsBySocialId.has(socialId) }
+    : null;
 
   const friendIds = socialStore.friends[socialId] || [];
   const friends: SocialUserDirectoryItem[] = friendIds
@@ -144,62 +209,95 @@ export function emitSocialState(socialId: string) {
   const outgoingRequests = socialStore.requests.filter((r) => r.fromId === socialId);
   const notifications = socialStore.notifications[socialId] || [];
 
-  sendWs(ws, {
-    type: 'social_state',
-    me: socialStore.users[socialId],
+  return {
+    me,
     friends,
     blockedUsers,
     incomingRequests,
     outgoingRequests,
     notifications,
+  };
+}
+
+export function emitSocialState(socialId: string) {
+  const ws = onlineSocketsBySocialId.get(socialId);
+  if (!ws) return;
+  const snap = getSocialStateSnapshot(socialId);
+  if (!snap.me) return;
+
+  sendWs(ws, {
+    type: 'social_state',
+    ...snap,
   });
 }
 
-export function handleSearchUsers(ws: WebSocket, mySocialId: string, query: string) {
-  const q = String(query || '').trim().toLowerCase();
-  const results = Object.values(socialStore.users)
+export function searchSocialUsers(mySocialId: string, query: string): SocialUserDirectoryItem[] {
+  const raw = String(query || '').trim();
+  const qLower = raw.toLowerCase();
+  const qCode = normalizeFriendCodeInput(raw);
+
+  const list = Object.values(socialStore.users)
     .filter((u) => {
       if (u.socialId === mySocialId) return false;
       if (isBlockedBetween(mySocialId, u.socialId)) return false;
-      if (!q) return onlineSocketsBySocialId.has(u.socialId);
+      if (!raw) return true;
+      const uCode = normalizeFriendCodeInput(u.friendCode);
       return (
-        u.nickname.toLowerCase().includes(q) ||
-        u.friendCode.toLowerCase().includes(q)
+        u.nickname.toLowerCase().includes(qLower) ||
+        (qCode.length >= 2 && uCode.includes(qCode))
       );
     })
-    .slice(0, 20)
-    .map((u) => ({ ...u, online: onlineSocketsBySocialId.has(u.socialId) }));
+    .map((u) => ({ ...u, online: onlineSocketsBySocialId.has(u.socialId) }))
+    .sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.nickname.localeCompare(b.nickname);
+    });
 
+  return list.slice(0, 20);
+}
+
+export function handleSearchUsers(ws: WebSocket, mySocialId: string, query: string) {
+  const results = searchSocialUsers(mySocialId, query);
   sendWs(ws, { type: 'social_search_results', results });
 }
 
-export function handleSendFriendRequest(
-  ws: WebSocket,
+export function sendFriendRequestCore(
   fromId: string,
   targetSocialId: string
-) {
+): { ok: boolean; error?: string; message?: string; target?: SocialUserDirectoryItem } {
   const sender = socialStore.users[fromId];
   const target = socialStore.users[targetSocialId];
-  if (!sender || !target || fromId === targetSocialId) {
-    sendWs(ws, { type: 'social_error', message: 'Jogador não encontrado.' });
-    return;
+  if (!sender) {
+    return { ok: false, error: 'Sessão ainda conectando. Tente novamente em 1 segundo.' };
+  }
+  if (!target) {
+    return { ok: false, error: 'Jogador não encontrado.' };
+  }
+  if (fromId === targetSocialId) {
+    return { ok: false, error: 'Esse é o seu próprio código de amizade!' };
   }
   if (isBlockedBetween(fromId, targetSocialId)) {
-    sendWs(ws, { type: 'social_error', message: 'Não é possível enviar convite para este jogador.' });
-    return;
+    return { ok: false, error: 'Não é possível enviar convite para este jogador.' };
   }
   if (areFriends(fromId, targetSocialId)) {
-    sendWs(ws, { type: 'social_error', message: 'Vocês já são amigos!' });
-    return;
+    return { ok: false, error: `Você e ${target.nickname} já são amigos!` };
   }
-  const dup = socialStore.requests.find(
+  const existingReq = socialStore.requests.find(
     (r) =>
       (r.fromId === fromId && r.toId === targetSocialId) ||
       (r.fromId === targetSocialId && r.toId === fromId)
   );
-  if (dup) {
-    sendWs(ws, { type: 'social_error', message: 'Já existe uma solicitação pendente entre vocês.' });
-    return;
+  if (existingReq) {
+    // If the other player ALREADY sent us a request, auto-accept it!
+    if (existingReq.fromId === targetSocialId && existingReq.toId === fromId) {
+      handleRespondFriendRequest(fromId, existingReq.requestId, true);
+      return {
+        ok: true,
+        message: `${target.nickname} já tinha enviado um pedido — amizade confirmada!`,
+        target,
+      };
+    }
+    return { ok: false, error: `Você já enviou um pedido para ${target.nickname}.` };
   }
 
   const reqItem: FriendRequestItem = {
@@ -236,6 +334,76 @@ export function handleSendFriendRequest(
     type: 'friend_notification',
     notification: notif,
   });
+
+  return {
+    ok: true,
+    message: `Pedido de amizade enviado para ${target.nickname} (${target.friendCode})!`,
+    target,
+  };
+}
+
+export function addFriendByCodeCore(
+  fromId: string,
+  rawCode: string
+): { ok: boolean; error?: string; message?: string; target?: SocialUserDirectoryItem } {
+  const cleanCode = normalizeFriendCodeInput(rawCode);
+  if (!cleanCode) {
+    return { ok: false, error: 'Digite o código de amizade do seu amigo (ex: TR4766).' };
+  }
+  const sender = socialStore.users[fromId];
+  if (!sender) {
+    return { ok: false, error: 'Sessão ainda conectando. Tente novamente em 1 segundo.' };
+  }
+  const senderCode = normalizeFriendCodeInput(sender.friendCode);
+  if (
+    cleanCode === senderCode ||
+    (!cleanCode.startsWith('TR') && cleanCode.length === 4 && `TR${cleanCode}` === senderCode)
+  ) {
+    return {
+      ok: false,
+      error: 'Esse é o seu próprio código! Envie para seu amigo usar ou peça o código dele.',
+    };
+  }
+
+  const target = findUserByFriendCode(cleanCode);
+  if (!target) {
+    return {
+      ok: false,
+      error: `Nenhum jogador encontrado com o código "${cleanCode}". Confira se seu amigo já abriu o aplicativo.`,
+    };
+  }
+
+  return sendFriendRequestCore(fromId, target.socialId);
+}
+
+export function handleSendFriendRequest(
+  ws: WebSocket,
+  fromId: string,
+  targetSocialId: string
+) {
+  const result = sendFriendRequestCore(fromId, targetSocialId);
+  if (!result.ok) {
+    sendWs(ws, { type: 'social_error', message: result.error || 'Não foi possível enviar o pedido.' });
+    return;
+  }
+  if (result.message) {
+    sendWs(ws, { type: 'social_feedback', message: result.message });
+  }
+}
+
+export function handleAddFriendByCode(
+  ws: WebSocket,
+  fromId: string,
+  rawCode: string
+) {
+  const result = addFriendByCodeCore(fromId, rawCode);
+  if (!result.ok) {
+    sendWs(ws, { type: 'social_error', message: result.error || 'Código inválido.' });
+    return;
+  }
+  if (result.message) {
+    sendWs(ws, { type: 'social_feedback', message: result.message });
+  }
 }
 
 export function handleRespondFriendRequest(

@@ -152,6 +152,8 @@ export default function App() {
   const [notifications, setNotifications] = useState<FriendNotification[]>([]);
   const [searchResults, setSearchResults] = useState<SocialUserDirectoryItem[]>([]);
   const [socialError, setSocialError] = useState('');
+  const [socialFeedback, setSocialFeedback] = useState('');
+  const [initialFriendCode, setInitialFriendCode] = useState('');
   const [activeChatFriendId, setActiveChatFriendId] = useState<string | null>(null);
   const [chatByFriend, setChatByFriend] = useState<Record<string, ChatMessage[]>>({});
   const [liveToast, setLiveToast] = useState<{
@@ -178,6 +180,69 @@ export default function App() {
   const claimedBonusMatchIdsRef = useRef<Set<string>>(new Set());
   const [, setMatchBonusTick] = useState(0);
   const localChatAtRef = useRef<number>(0);
+  const socialErrorTimerRef = useRef<number | null>(null);
+  const socialFeedbackTimerRef = useRef<number | null>(null);
+
+  const showSocialError = useCallback((msg: string) => {
+    setSocialFeedback('');
+    setSocialError(msg);
+    if (socialErrorTimerRef.current) clearTimeout(socialErrorTimerRef.current);
+    socialErrorTimerRef.current = window.setTimeout(() => setSocialError(''), 4500);
+  }, []);
+
+  const showSocialFeedback = useCallback((msg: string) => {
+    setSocialError('');
+    setSocialFeedback(msg);
+    if (socialFeedbackTimerRef.current) clearTimeout(socialFeedbackTimerRef.current);
+    socialFeedbackTimerRef.current = window.setTimeout(() => setSocialFeedback(''), 4500);
+  }, []);
+
+  const applySocialStateSnapshot = useCallback(
+    (snap: {
+      me?: SocialUserDirectoryItem | null;
+      friends?: SocialUserDirectoryItem[];
+      blockedUsers?: SocialUserDirectoryItem[];
+      incomingRequests?: FriendRequestItem[];
+      outgoingRequests?: FriendRequestItem[];
+      notifications?: FriendNotification[];
+    } | null) => {
+      if (!snap) return;
+      if (snap.me) setSocialMe(snap.me);
+      if (Array.isArray(snap.friends)) setFriends(snap.friends);
+      if (Array.isArray(snap.blockedUsers)) setBlockedUsers(snap.blockedUsers);
+      if (Array.isArray(snap.incomingRequests)) setIncomingRequests(snap.incomingRequests);
+      if (Array.isArray(snap.outgoingRequests)) setOutgoingRequests(snap.outgoingRequests);
+      if (Array.isArray(snap.notifications)) setNotifications(snap.notifications);
+    },
+    []
+  );
+
+  const fetchSocialState = useCallback(
+    async (overrideId?: string) => {
+      const cur = profileRef.current;
+      const targetId = overrideId || cur.uid || effectivePlayerId;
+      const rankTitle = cur.activeExclusiveRank || getRankForXp(cur.xp).current.title;
+      try {
+        const res = await fetch('/api/social/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            socialId: targetId,
+            nickname: cur.settings.nickname,
+            avatarId: cur.settings.avatarId,
+            rankTitle,
+          }),
+        });
+        if (res.ok) {
+          const snap = await res.json();
+          applySocialStateSnapshot(snap);
+        }
+      } catch {
+        // WS will populate state once connected
+      }
+    },
+    [applySocialStateSnapshot, effectivePlayerId]
+  );
 
   const updateProfileAndSave = useCallback((updater: (prev: UserProfileState) => UserProfileState) => {
     setProfile((prev) => {
@@ -286,9 +351,17 @@ export default function App() {
     let active = true;
     const rankTitle = profile.activeExclusiveRank || getRankForXp(profile.xp).current.title;
     multiplayerClient.connect();
+    // Register immediately so WS social actions never wait on token lookup
+    multiplayerClient.registerSocial({
+      socialId: effectivePlayerId,
+      nickname: profile.settings.nickname,
+      avatarId: profile.settings.avatarId,
+      rankTitle,
+    });
+    void fetchSocialState(effectivePlayerId);
     getCurrentAuthToken()
       .then((authToken) => {
-        if (!active) return;
+        if (!active || !authToken) return;
         multiplayerClient.registerSocial({
           socialId: effectivePlayerId,
           nickname: profile.settings.nickname,
@@ -303,6 +376,7 @@ export default function App() {
     };
   }, [
     effectivePlayerId,
+    fetchSocialState,
     profile.email,
     profile.isGuest,
     profile.settings.nickname,
@@ -318,8 +392,15 @@ export default function App() {
         const cur = profileRef.current;
         const rankTitle = cur.activeExclusiveRank || getRankForXp(cur.xp).current.title;
         const curPlayerId = cur.uid || effectivePlayerId;
+        multiplayerClient.registerSocial({
+          socialId: curPlayerId,
+          nickname: cur.settings.nickname,
+          avatarId: cur.settings.avatarId,
+          rankTitle,
+        });
         getCurrentAuthToken()
           .then((authToken) => {
+            if (!authToken) return;
             multiplayerClient.registerSocial({
               socialId: curPlayerId,
               nickname: cur.settings.nickname,
@@ -356,17 +437,13 @@ export default function App() {
       } else if (ev.type === 'error') {
         setRoomError(ev.message);
       } else if (ev.type === 'social_state') {
-        setSocialMe(ev.me);
-        setFriends(ev.friends);
-        setBlockedUsers(ev.blockedUsers);
-        setIncomingRequests(ev.incomingRequests);
-        setOutgoingRequests(ev.outgoingRequests);
-        setNotifications(ev.notifications);
+        applySocialStateSnapshot(ev);
       } else if (ev.type === 'social_search_results') {
         setSearchResults(ev.results);
       } else if (ev.type === 'social_error') {
-        setSocialError(ev.message);
-        setTimeout(() => setSocialError(''), 3500);
+        showSocialError(ev.message);
+      } else if (ev.type === 'social_feedback') {
+        showSocialFeedback(ev.message);
       } else if (ev.type === 'friend_notification') {
         soundEngine.playNotificationPop();
         const n = ev.notification;
@@ -467,7 +544,7 @@ export default function App() {
       }
     });
 
-    // Check URL ?room=CODE
+    // Check URL ?room=CODE or ?amigo=TRCODE
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
     if (roomParam) {
@@ -481,9 +558,15 @@ export default function App() {
         isPro: isProAccount(cur),
       });
     }
+    const friendParam = params.get('amigo') || params.get('friend');
+    if (friendParam && friendParam.trim()) {
+      setInitialFriendCode(friendParam.trim().toUpperCase());
+      setActiveTab('social');
+      window.history.replaceState({}, '', window.location.pathname);
+    }
 
     return unsub;
-  }, [effectivePlayerId, updateProfileAndSave]);
+  }, [applySocialStateSnapshot, effectivePlayerId, showSocialError, showSocialFeedback, updateProfileAndSave]);
 
   // Auto-hide non-actionable live toasts after 8s
   useEffect(() => {
@@ -1642,7 +1725,8 @@ export default function App() {
                     onClick={() => {
                       multiplayerClient.respondFriendRequest(
                         liveToast.notification!.requestId!,
-                        true
+                        true,
+                        effectivePlayerId
                       );
                       setLiveToast(null);
                     }}
@@ -1655,7 +1739,8 @@ export default function App() {
                     onClick={() => {
                       multiplayerClient.respondFriendRequest(
                         liveToast.notification!.requestId!,
-                        false
+                        false,
+                        effectivePlayerId
                       );
                       setLiveToast(null);
                     }}
@@ -1801,6 +1886,9 @@ export default function App() {
             onChangeTab={(tab) => {
               setActiveTab(tab);
               if (tab === 'torneios') multiplayerClient.listOnlineTournaments();
+              if (tab === 'social') {
+                void fetchSocialState(effectivePlayerId);
+              }
             }}
             rules={rules}
             onChangeRules={(patch) => setRules((r) => ({ ...r, ...patch }))}
@@ -1945,33 +2033,147 @@ export default function App() {
             notifications={notifications}
             searchResults={searchResults}
             socialError={socialError}
+            socialFeedback={socialFeedback}
+            initialFriendCode={initialFriendCode}
             activeChatFriendId={activeChatFriendId}
             chatMessages={activeChatFriendId ? chatByFriend[activeChatFriendId] || [] : []}
             onSelectChatFriend={(friendId) => {
               setActiveChatFriendId(friendId);
-              if (friendId) multiplayerClient.getChatHistory(friendId);
+              if (friendId) multiplayerClient.getChatHistory(friendId, effectivePlayerId);
             }}
-            onSearchUsers={(query) => multiplayerClient.searchUsers(effectivePlayerId, query)}
-            onSendFriendRequest={(targetSocialId) =>
-              multiplayerClient.sendFriendRequest(targetSocialId)
-            }
-            onRespondFriendRequest={(requestId, accept) =>
-              multiplayerClient.respondFriendRequest(requestId, accept)
-            }
+            onSearchUsers={async (query) => {
+              try {
+                const res = await fetch('/api/social/search', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ socialId: effectivePlayerId, query }),
+                });
+                if (res.ok) {
+                  const data = (await res.json()) as { results?: SocialUserDirectoryItem[] };
+                  if (Array.isArray(data.results)) {
+                    setSearchResults(data.results);
+                    return;
+                  }
+                }
+              } catch {
+                // Fallback to WS
+              }
+              multiplayerClient.searchUsers(effectivePlayerId, query);
+            }}
+            onAddFriendByCode={async (code) => {
+              const trimmed = code.trim();
+              if (!trimmed) {
+                showSocialError('Digite o código de amizade do jogador (ex: TR4766).');
+                return;
+              }
+              const rankTitle =
+                profile.activeExclusiveRank || getRankForXp(profile.xp).current.title;
+              try {
+                const res = await fetch('/api/social/add-by-code', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    socialId: effectivePlayerId,
+                    nickname: profile.settings.nickname,
+                    avatarId: profile.settings.avatarId,
+                    rankTitle,
+                    code: trimmed,
+                  }),
+                });
+                const data = (await res.json()) as {
+                  ok?: boolean;
+                  message?: string;
+                  error?: string;
+                  state?: Parameters<typeof applySocialStateSnapshot>[0];
+                };
+                if (data.state) applySocialStateSnapshot(data.state);
+                if (!res.ok) {
+                  showSocialError(data.error || 'Não foi possível adicionar esse código.');
+                } else {
+                  showSocialFeedback(data.message || 'Pedido de amizade enviado!');
+                }
+                return;
+              } catch {
+                // Fallback to WS
+              }
+              multiplayerClient.addFriendByCode(trimmed, effectivePlayerId);
+            }}
+            onSendFriendRequest={async (targetSocialId) => {
+              const rankTitle =
+                profile.activeExclusiveRank || getRankForXp(profile.xp).current.title;
+              try {
+                const res = await fetch('/api/social/request', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    socialId: effectivePlayerId,
+                    nickname: profile.settings.nickname,
+                    avatarId: profile.settings.avatarId,
+                    rankTitle,
+                    targetSocialId,
+                  }),
+                });
+                const data = (await res.json()) as {
+                  ok?: boolean;
+                  message?: string;
+                  error?: string;
+                  state?: Parameters<typeof applySocialStateSnapshot>[0];
+                };
+                if (data.state) applySocialStateSnapshot(data.state);
+                if (!res.ok) {
+                  showSocialError(data.error || 'Não foi possível enviar o pedido.');
+                } else {
+                  showSocialFeedback(data.message || 'Pedido de amizade enviado!');
+                }
+                return;
+              } catch {
+                // Fallback to WS
+              }
+              multiplayerClient.sendFriendRequest(targetSocialId, effectivePlayerId);
+            }}
+            onRespondFriendRequest={async (requestId, accept) => {
+              try {
+                const res = await fetch('/api/social/respond', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    socialId: effectivePlayerId,
+                    requestId,
+                    accept,
+                  }),
+                });
+                const data = (await res.json()) as {
+                  ok?: boolean;
+                  state?: Parameters<typeof applySocialStateSnapshot>[0];
+                };
+                if (data.state) applySocialStateSnapshot(data.state);
+                if (res.ok) {
+                  showSocialFeedback(
+                    accept ? 'Amizade confirmada! Agora vocês podem jogar e conversar.' : 'Pedido recusado.'
+                  );
+                  return;
+                }
+              } catch {
+                // Fallback to WS
+              }
+              multiplayerClient.respondFriendRequest(requestId, accept, effectivePlayerId);
+            }}
             onDismissNotification={(notificationId) =>
-              multiplayerClient.dismissNotification(notificationId)
+              multiplayerClient.dismissNotification(notificationId, effectivePlayerId)
             }
-            onBlockUser={(targetId) => multiplayerClient.blockUser(targetId)}
-            onUnblockUser={(targetId) => multiplayerClient.unblockUser(targetId)}
+            onBlockUser={(targetId) => multiplayerClient.blockUser(targetId, effectivePlayerId)}
+            onUnblockUser={(targetId) => multiplayerClient.unblockUser(targetId, effectivePlayerId)}
             onInviteFriendToRoom={(friendId, roomCode) =>
-              multiplayerClient.inviteFriendToRoom(friendId, roomCode)
+              multiplayerClient.inviteFriendToRoom(friendId, roomCode, effectivePlayerId)
             }
-            onSendChatMessage={(payload) => multiplayerClient.sendChatMessage(payload)}
+            onSendChatMessage={(payload) =>
+              multiplayerClient.sendChatMessage({ ...payload, socialId: effectivePlayerId })
+            }
             onEditChatMessage={(recipientId, messageId, text) =>
-              multiplayerClient.editChatMessage(recipientId, messageId, text)
+              multiplayerClient.editChatMessage(recipientId, messageId, text, effectivePlayerId)
             }
             onDeleteChatMessage={(recipientId, messageId) =>
-              multiplayerClient.deleteChatMessage(recipientId, messageId)
+              multiplayerClient.deleteChatMessage(recipientId, messageId, effectivePlayerId)
             }
             onCreatorTriggerImpact={handleCreatorTriggerImpact}
             onCreatorTestScorePreset={handleCreatorTestScorePreset}
