@@ -3,6 +3,8 @@ import {
   Award,
   BarChart3,
   Bot,
+  CalendarCheck,
+  ChevronRight,
   Coins,
   Crown,
   Eye,
@@ -45,6 +47,7 @@ import {
 } from '../types/truco.ts';
 import {
   AVATAR_OPTIONS,
+  getDailyCheckInStatus,
   getRankForXp,
   isCreatorEmail,
   isProAccount,
@@ -60,7 +63,6 @@ import { DailyCheckInCard } from './DailyCheckInCard.tsx';
 import { SocialChatView } from './SocialChatView.tsx';
 import { CreatorBadge, ProBadge } from './CreatorBadge.tsx';
 import { PWAInstallBannerCard, PWAInstallHeaderButton } from './PWAInstallPrompt.tsx';
-import { ShareRewardCard } from './ShareRewardCard.tsx';
 
 export type HubTabId = 'jogar' | 'torneios' | 'loja' | 'social' | 'perfil';
 
@@ -224,6 +226,8 @@ export const HomeHub: React.FC<HomeHubProps> = ({
   const [customRoomPassword, setCustomRoomPassword] = useState('');
   const [showTournamentModal, setShowTournamentModal] = useState(false);
   const [modalTier, setModalTier] = useState<'copa_boteco' | 'copa_campeoes'>('copa_boteco');
+  const [showDailyDetails, setShowDailyDetails] = useState(false);
+  const [dailyFeedback, setDailyFeedback] = useState('');
   const [profileSubTab, setProfileSubTab] = useState<'missoes' | 'stats' | 'ajustes'>('missoes');
   const [torneioSubTab, setTorneioSubTab] = useState<'chaves' | 'ranking'>('chaves');
 
@@ -243,23 +247,32 @@ export const HomeHub: React.FC<HomeHubProps> = ({
   const displayedRank = profile.activeExclusiveRank || rank.current.title;
   const avatar = AVATAR_OPTIONS.find((a) => a.id === profile.settings.avatarId)?.symbol || '♣️';
   const socialAlertsCount = incomingRequests.length + notifications.filter((n) => n.kind !== 'request_received').length;
+  const dailyStatus = getDailyCheckInStatus(profile);
+
+  const handleQuickClaimDaily = () => {
+    const res = onClaimCheckIn();
+    if (res) {
+      setDailyFeedback(`+${res.coins}🪙 e +${res.xp} XP!`);
+      setTimeout(() => setDailyFeedback(''), 3500);
+    }
+  };
 
   return (
     <div className="min-h-[100dvh] bg-[#121417] text-stone-100 flex flex-col">
-      {/* Top Bar */}
+      {/* Calm 3-Zone Top Bar */}
       <header className="sticky top-0 z-30 pt-safe bg-[#121417]/95 backdrop-blur-md border-b border-white/10">
-        <div className="max-w-4xl mx-auto px-4 py-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-emerald-950 border border-amber-400/50 flex items-center justify-center text-xl shrink-0">
+        <div className="max-w-5xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#18221d] border border-white/15 flex items-center justify-center text-xl shrink-0">
               {avatar}
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <span className="font-display text-base font-extrabold text-white truncate">
                   {profile.settings.nickname}
                 </span>
-                {isCreator && <CreatorBadge fullLabel />}
-                {!isCreator && isPro && <ProBadge onClick={onOpenProModal} />}
+                {isCreator && <CreatorBadge compact />}
+                {!isCreator && isPro && <ProBadge compact onClick={onOpenProModal} />}
               </div>
               <div className="text-[11px] text-stone-400 truncate">
                 {displayedRank} · <span className="font-mono-tab text-emerald-400">{profile.xp} XP</span>
@@ -272,7 +285,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
               <button
                 type="button"
                 onClick={onOpenProModal}
-                className="min-h-[40px] px-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-300 text-stone-950 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap shadow-sm"
+                className="min-h-[40px] px-2.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-300 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap"
               >
                 <Zap className="w-3.5 h-3.5" />
                 <span>PRO</span>
@@ -283,432 +296,367 @@ export const HomeHub: React.FC<HomeHubProps> = ({
               type="button"
               onClick={() => onChangeTab('loja')}
               title={isCreator ? 'Acesso Total do Criador — Moedas e itens ilimitados' : undefined}
-              className="min-h-[40px] px-2.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold font-mono-tab flex items-center gap-1 whitespace-nowrap"
+              className="min-h-[40px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-amber-300 text-xs font-bold font-mono-tab flex items-center gap-1 whitespace-nowrap"
             >
               <Coins className="w-3.5 h-3.5" />
               <span>{isCreator ? '∞' : profile.coins}</span>
             </button>
 
             <PWAInstallHeaderButton />
+
             <button
               type="button"
               onClick={onOpenRules}
               aria-label="Regras"
-              className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-stone-200"
+              className="min-h-[42px] min-w-[42px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-stone-300 hover:text-white"
             >
-              <HelpCircle className="w-5 h-5" />
+              <HelpCircle className="w-4 h-4" />
             </button>
+
             <button
               type="button"
               onClick={onOpenAuth}
-              className="min-h-[44px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-stone-100 flex items-center gap-1.5 whitespace-nowrap"
+              className="min-h-[42px] px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-stone-100 flex items-center gap-1.5 whitespace-nowrap"
             >
               <UserCircle2 className="w-4 h-4 text-emerald-400" />
-              <span>{profile.isGuest ? 'Entrar' : 'Conta'}</span>
+              <span className="hidden sm:inline">{profile.isGuest ? 'Entrar' : 'Conta'}</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-4xl w-full mx-auto px-4 pt-4">
-        {/* Guest Notice Banner */}
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 pt-4">
+        {/* Subtle Guest Notice */}
         {profile.isGuest && activeTab === 'jogar' && (
-          <div className="mb-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-400/35 flex items-center justify-between gap-3">
-            <p className="text-xs text-amber-200 leading-snug">
-              Modo visitante: faça login com e-mail e senha para salvar seus dados.
+          <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-amber-500/10 border border-amber-400/25 flex items-center justify-between gap-3">
+            <p className="text-xs text-amber-200/90 leading-snug">
+              Modo visitante — entre com sua conta para salvar moedas, XP e partidas.
             </p>
             <button
               type="button"
               onClick={onOpenAuth}
-              className="min-h-[38px] px-3 rounded-xl bg-amber-500 text-stone-950 text-xs font-bold shrink-0 whitespace-nowrap"
+              className="min-h-[36px] px-3 rounded-xl bg-amber-400 text-stone-950 text-xs font-bold shrink-0 whitespace-nowrap"
             >
-              Fazer Login
+              Entrar
             </button>
           </div>
         )}
 
         {activeTab === 'jogar' && (
           <div className="space-y-5 pb-24">
-            {/* XP Rank Progress + Quick Ranking Shortcut */}
-            <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-stone-200 truncate">
-                  Patente: <strong className="text-amber-400">{displayedRank}</strong>
-                </span>
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="font-mono-tab text-stone-400">
-                    {rank.next ? `Próxima: ${rank.next.minXp} XP` : 'Patente Máxima'}
-                  </span>
+            {/* HERO: Mesa Rápida — Single Focal Anchor */}
+            <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#16241d] via-[#181b20] to-[#15181d] border border-emerald-500/20 p-5 sm:p-6 shadow-xl">
+              {/* Subtle decorative card-suit corner ornament (no text watermark) */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none select-none absolute -top-3 right-4 text-emerald-400/[0.06] font-display text-7xl sm:text-8xl tracking-widest"
+              >
+                ♣ ♥ ♠ ♦
+              </div>
+
+              <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+                {/* Left Column: Clean Match Configuration */}
+                <div className="lg:col-span-7 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h1 className="font-display text-xl sm:text-2xl font-extrabold text-white tracking-tight">
+                        Mesa Rápida
+                      </h1>
+                      <p className="text-xs text-stone-400 mt-0.5">
+                        Configure as regras e entre na partida com um toque.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onOpenTutorial}
+                      className="min-h-[36px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+                    >
+                      <GraduationCap className="w-4 h-4" />
+                      <span>Tutorial 30s</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="text-[11px] font-semibold text-stone-400 mb-1.5">Modalidade</div>
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/40 border border-white/5">
+                        {(
+                          [
+                            { id: 'paulista', label: 'Paulista' },
+                            { id: 'mineiro', label: 'Mineiro' },
+                          ] as { id: Modality; label: string }[]
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => onChangeRules({ modality: m.id })}
+                            className={`min-h-[40px] rounded-lg text-xs font-bold transition ${
+                              rules.modality === m.id
+                                ? 'bg-emerald-500 text-stone-950'
+                                : 'text-stone-300 hover:text-white'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] font-semibold text-stone-400 mb-1.5">Formato</div>
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/40 border border-white/5">
+                        {(
+                          [
+                            { id: '1v1', label: '1v1 Solo' },
+                            { id: '2v2', label: '2v2 Duplas' },
+                          ] as { id: GameFormat; label: string }[]
+                        ).map((f) => (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => onChangeRules({ format: f.id })}
+                            className={`min-h-[40px] rounded-lg text-xs font-bold transition ${
+                              rules.format === f.id
+                                ? 'bg-emerald-500 text-stone-950'
+                                : 'text-stone-300 hover:text-white'
+                            }`}
+                          >
+                            {f.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <div>
+                      <div className="text-[11px] font-semibold text-stone-400 mb-1.5">Disputa</div>
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/40 border border-white/5">
+                        {(
+                          [
+                            { id: 'single', label: '12 tentos' },
+                            { id: 'best_of_3', label: 'Melhor de 3' },
+                          ] as { id: SeriesMode; label: string }[]
+                        ).map((s) => (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => onChangeRules({ seriesMode: s.id })}
+                            className={`min-h-[38px] rounded-lg text-xs font-bold transition ${
+                              (rules.seriesMode || 'single') === s.id
+                                ? 'bg-amber-400 text-stone-950'
+                                : 'text-stone-300 hover:text-white'
+                            }`}
+                          >
+                            {s.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-1">
+                      <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
+                        <input
+                          type="checkbox"
+                          checked={rules.noTruco}
+                          onChange={(e) => onChangeRules({ noTruco: e.target.checked })}
+                          className="w-4 h-4 accent-emerald-500"
+                        />
+                        <span>Sem Truco</span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
+                        <input
+                          type="checkbox"
+                          checked={rules.autoMaoDeFerro}
+                          onChange={(e) => onChangeRules({ autoMaoDeFerro: e.target.checked })}
+                          className="w-4 h-4 accent-emerald-500"
+                        />
+                        <span>Mão de Ferro</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Column: Bot Difficulty + Primary Play CTAs */}
+                <div className="lg:col-span-5 flex flex-col justify-between gap-4 pt-4 border-t border-white/10 lg:pt-0 lg:border-t-0 lg:border-l lg:pl-5">
+                  <div className="space-y-3">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] font-semibold text-stone-400 mb-1.5">
+                        <span className="flex items-center gap-1.5">
+                          <Bot className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Nível dos Robôs</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTorneioSubTab('ranking');
+                            onChangeTab('torneios');
+                          }}
+                          className="text-amber-300 hover:text-amber-200 font-bold flex items-center gap-1"
+                        >
+                          <Trophy className="w-3 h-3" />
+                          <span>Ranking</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/40 border border-white/5">
+                        {(
+                          [
+                            { id: 'iniciante', label: 'Iniciante' },
+                            { id: 'experiente', label: 'Experiente' },
+                            { id: 'blefeiro', label: 'Blefeiro' },
+                          ] as { id: BotDifficulty; label: string }[]
+                        ).map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => onChangeRules({ difficulty: d.id })}
+                            className={`min-h-[38px] rounded-lg text-[11px] font-bold transition ${
+                              rules.difficulty === d.id
+                                ? 'bg-amber-400 text-stone-950'
+                                : 'text-stone-300 hover:text-white'
+                            }`}
+                          >
+                            {d.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Subtle inline Rank Progress bar */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] text-stone-400">
+                        <span className="truncate">
+                          Patente: <strong className="text-stone-200">{displayedRank}</strong>
+                        </span>
+                        <span className="font-mono-tab shrink-0">
+                          {rank.next ? `${profile.xp}/${rank.next.minXp} XP` : 'Máxima'}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-black/50 overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-emerald-500 to-amber-400 transition-all"
+                          style={{ width: `${rank.progressPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={onStartBots}
+                      className="min-h-[50px] w-full rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.99] text-stone-950 font-display font-extrabold text-sm sm:text-base flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 transition"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>Jogar Contra Robôs</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onStartPassAndPlay}
+                      className="min-h-[42px] w-full rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-stone-200 font-semibold text-xs flex items-center justify-center gap-2 transition"
+                    >
+                      <Smartphone className="w-4 h-4 text-emerald-400" />
+                      <span>Passa e Joga (Mesmo Celular)</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Compact 1-Row Daily Reward & Season Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="px-4 py-3 rounded-2xl bg-[#181b20] border border-white/10 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/15 flex items-center justify-center shrink-0">
+                    <CalendarCheck className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white truncate">
+                      Recompensa Diária · Dia {dailyStatus.currentStreak}/7
+                    </div>
+                    <div className="text-[11px] text-stone-400 truncate">
+                      {dailyFeedback ||
+                        (dailyStatus.claimedToday
+                          ? 'Check-in de hoje garantido'
+                          : `Prêmio de hoje: +${dailyStatus.nextReward.coins} moedas`)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!dailyStatus.claimedToday && (
+                    <button
+                      type="button"
+                      onClick={handleQuickClaimDaily}
+                      className="min-h-[36px] px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-display font-extrabold text-xs whitespace-nowrap"
+                    >
+                      +{dailyStatus.nextReward.coins} 🪙
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setTorneioSubTab('ranking');
-                      onChangeTab('torneios');
-                    }}
-                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-300 text-[11px] font-bold flex items-center gap-1"
+                    onClick={() => setShowDailyDetails((v) => !v)}
+                    className="min-h-[36px] px-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-stone-300 text-[11px] font-semibold whitespace-nowrap"
                   >
-                    <Trophy className="w-3 h-3" />
-                    <span>Ranking</span>
+                    {showDailyDetails ? 'Ocultar' : '7 dias'}
                   </button>
                 </div>
               </div>
-              <div className="mt-2 h-2 rounded-full bg-black/50 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-500 to-amber-400 transition-all"
-                  style={{ width: `${rank.progressPct}%` }}
-                />
-              </div>
-            </section>
 
-            {/* Daily Check-in 7-Day Streak */}
-            <DailyCheckInCard
-              profile={profile}
-              onClaimCheckIn={onClaimCheckIn}
-              onOpenAuth={onOpenAuth}
-            />
-
-            {/* Compact Season Pass Teaser */}
-            <button
-              type="button"
-              onClick={() => {
-                setProfileSubTab('missoes');
-                onChangeTab('perfil');
-              }}
-              className="w-full p-3.5 rounded-2xl bg-[#181b20] hover:bg-[#1e2228] border border-amber-400/30 flex items-center justify-between gap-3 text-left transition"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center shrink-0">
-                  <Crown className="w-4 h-4 text-amber-400" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-white truncate">
-                    {SEASON_PASS_TITLE} · Nível {seasonTierCount}/{SEASON_PASS_TIERS.length}
-                  </div>
-                  <div className="text-[11px] text-stone-400 font-mono-tab truncate">
-                    {isCreator
-                      ? 'Criador · Tudo Liberado ✓'
-                      : `${seasonState.xp}/${seasonMaxXp} XP · ${seasonState.vipActive ? 'Passe VIP Ativo ✓' : 'Resgate moedas e itens'}`}
-                  </div>
-                </div>
-              </div>
-              <span className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold shrink-0">
-                Ver Passe
-              </span>
-            </button>
-
-            {/* Direct 1-click Download / Install Banner (auto-hidden when installed) */}
-            <PWAInstallBannerCard compact />
-
-            {/* Clean non-intrusive ad/promo banner (hidden completely for PRO & Creator) */}
-            {!isPro && (
               <button
                 type="button"
-                onClick={onOpenProModal}
-                className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-[#181b20] to-amber-500/10 border border-amber-400/35 flex items-center justify-between gap-3 text-left"
+                onClick={() => {
+                  setProfileSubTab('missoes');
+                  onChangeTab('perfil');
+                }}
+                className="px-4 py-3 rounded-2xl bg-[#181b20] hover:bg-[#1d2128] border border-white/10 flex items-center justify-between gap-3 text-left transition"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-amber-400/20 flex items-center justify-center shrink-0">
-                    <Zap className="w-4 h-4 text-amber-400" />
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
+                    <Crown className="w-4 h-4 text-amber-400" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-amber-200 truncate">
-                      Truco PRO Vitalício — De R$ 29,90 por R$ 14,90
+                    <div className="text-xs font-bold text-white truncate">
+                      {SEASON_PASS_TITLE} · Nível {seasonTierCount}/{SEASON_PASS_TIERS.length}
                     </div>
-                    <div className="text-[11px] text-stone-300 truncate">
-                      Zero anúncios, salas com senha, mesas VIP e Copa dos Campeões.
+                    <div className="text-[11px] text-stone-400 font-mono-tab truncate">
+                      {isCreator
+                        ? 'Criador · Tudo Liberado ✓'
+                        : `${seasonState.xp}/${seasonMaxXp} XP · ${seasonState.vipActive ? 'Passe VIP ✓' : 'Missões e prêmios'}`}
                     </div>
                   </div>
                 </div>
-                <span className="px-2.5 py-1.5 rounded-xl bg-amber-400 text-stone-950 text-[11px] font-extrabold shrink-0">
-                  Ativar PRO
+                <span className="text-xs font-bold text-amber-300 flex items-center gap-0.5 shrink-0">
+                  <span>Ver</span>
+                  <ChevronRight className="w-4 h-4" />
                 </span>
               </button>
+            </div>
+
+            {/* Expandable 7-Day Calendar (only opened on demand) */}
+            {showDailyDetails && (
+              <DailyCheckInCard
+                profile={profile}
+                onClaimCheckIn={onClaimCheckIn}
+                onOpenAuth={onOpenAuth}
+              />
             )}
 
-            {/* Modality & Format Selector */}
-            <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <div className="text-xs font-semibold text-stone-400 mb-1.5">Modalidade</div>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/40">
-                    {(
-                      [
-                        { id: 'paulista', label: 'Paulista' },
-                        { id: 'mineiro', label: 'Mineiro' },
-                      ] as { id: Modality; label: string }[]
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => onChangeRules({ modality: m.id })}
-                        className={`min-h-[42px] rounded-lg text-xs font-bold transition ${
-                          rules.modality === m.id
-                            ? 'bg-emerald-500 text-stone-950'
-                            : 'text-stone-300 hover:text-white'
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div className="text-xs font-semibold text-stone-400 mb-1.5">Formato</div>
-                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/40">
-                    {(
-                      [
-                        { id: '1v1', label: '1v1 Individual' },
-                        { id: '2v2', label: '2v2 Em Duplas' },
-                      ] as { id: GameFormat; label: string }[]
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => onChangeRules({ format: f.id })}
-                        className={`min-h-[42px] rounded-lg text-xs font-bold transition ${
-                          rules.format === f.id
-                            ? 'bg-emerald-500 text-stone-950'
-                            : 'text-stone-300 hover:text-white'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <div className="text-xs font-semibold text-stone-400 mb-1.5">Disputa</div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/40">
-                  {(
-                    [
-                      { id: 'single', label: 'Partida Única (12 pts)' },
-                      { id: 'best_of_3', label: 'Melhor de 3 (Queda)' },
-                    ] as { id: SeriesMode; label: string }[]
-                  ).map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => onChangeRules({ seriesMode: s.id })}
-                      className={`min-h-[40px] rounded-lg text-xs font-bold transition ${
-                        (rules.seriesMode || 'single') === s.id
-                          ? 'bg-amber-500 text-stone-950'
-                          : 'text-stone-300 hover:text-white'
-                      }`}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-white/10">
-                <div className="flex flex-wrap items-center gap-4">
-                  <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
-                    <input
-                      type="checkbox"
-                      checked={rules.noTruco}
-                      onChange={(e) => onChangeRules({ noTruco: e.target.checked })}
-                      className="w-4 h-4 accent-emerald-500"
-                    />
-                    <span>Modo "Sem Truco"</span>
-                  </label>
-
-                  <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
-                    <input
-                      type="checkbox"
-                      checked={rules.autoMaoDeFerro}
-                      onChange={(e) => onChangeRules({ autoMaoDeFerro: e.target.checked })}
-                      className="w-4 h-4 accent-emerald-500"
-                    />
-                    <span>Mão de Ferro Automático</span>
-                  </label>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onOpenTutorial}
-                  className="min-h-[36px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-bold flex items-center gap-1.5"
-                >
-                  <GraduationCap className="w-4 h-4" />
-                  <span>Tutorial 30s</span>
-                </button>
-              </div>
-            </section>
-
-            {/* Play Modes Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {/* Contra Robôs */}
-              <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 flex flex-col justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 text-emerald-400 font-display font-bold text-base">
-                    <Bot className="w-5 h-5" />
-                    <span>Contra Robôs</span>
-                  </div>
-                  <p className="text-xs text-stone-400 mt-1">
-                    Partida rápida com inteligência ajustável e dica opcional.
-                  </p>
-                  <div className="mt-3 grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        { id: 'iniciante', label: 'Iniciante' },
-                        { id: 'experiente', label: 'Experiente' },
-                        { id: 'blefeiro', label: 'Blefeiro' },
-                      ] as { id: BotDifficulty; label: string }[]
-                    ).map((d) => (
-                      <button
-                        key={d.id}
-                        type="button"
-                        onClick={() => onChangeRules({ difficulty: d.id })}
-                        className={`min-h-[38px] rounded-xl text-[11px] font-bold border ${
-                          rules.difficulty === d.id
-                            ? 'bg-amber-500 text-stone-950 border-amber-400'
-                            : 'bg-black/40 text-stone-300 border-white/10'
-                        }`}
-                      >
-                        {d.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onStartBots}
-                  className="min-h-[48px] w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-display font-extrabold text-sm flex items-center justify-center gap-2"
-                >
-                  <Play className="w-4 h-4" />
-                  <span>Jogar Agora</span>
-                </button>
-              </section>
-
-              {/* Torneios Online (Chaves Eliminatórias) */}
-              <section className="p-4 rounded-2xl bg-[#181b20] border border-amber-400/30 flex flex-col justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2 text-amber-400 font-display font-bold text-base">
-                    <Crown className="w-5 h-5" />
-                    <span>Torneios Online</span>
-                  </div>
-                  <p className="text-xs text-stone-400 mt-1">
-                    Chaves eliminatórias (Quartas, Semi e Final) com +350 XP, moedas e patente exclusiva.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onChangeTab('torneios')}
-                  className="min-h-[48px] w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-extrabold text-sm flex items-center justify-center gap-2"
-                >
-                  <Trophy className="w-4 h-4" />
-                  <span>Ver Chaves Online</span>
-                </button>
-              </section>
-
-              {/* Copa do Boteco (Torneio Offline) */}
-              <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 flex flex-col justify-between gap-3">
-                <div className="flex items-start gap-3">
-                  <img
-                    src="/src/assets/images/copa_boteco_trophy_1796813578592.jpg"
-                    alt="Troféu Copa do Boteco"
-                    referrerPolicy="no-referrer"
-                    className="w-14 h-14 rounded-xl object-cover border border-amber-400/40 shrink-0"
-                  />
-                  <div>
-                    <div className="flex items-center gap-1.5 text-amber-300 font-display font-bold text-base">
-                      <Swords className="w-4 h-4" />
-                      <span>Copa do Boteco (Solo)</span>
-                    </div>
-                    <p className="text-xs text-stone-400 mt-1">
-                      Desafio offline em 3 fases contra bots campeões.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalTier('copa_boteco');
-                    setShowTournamentModal(true);
-                  }}
-                  className="min-h-[46px] w-full rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-sm"
-                >
-                  {tournament?.active && tournament.tier !== 'copa_campeoes'
-                    ? 'Ver Chave Atual'
-                    : 'Abrir Copa Solo'}
-                </button>
-              </section>
-
-              {/* Copa dos Campeões (Torneio PRO Estendido em 5 fases) */}
-              <section className="p-4 rounded-2xl bg-gradient-to-br from-[#181b20] to-amber-950/20 border border-amber-400/35 flex flex-col justify-between gap-3">
+            {/* Clean 2-Column Mode Directory */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+              {/* Left: Multiplayer Online */}
+              <section className="p-4 sm:p-5 rounded-2xl bg-[#181b20] border border-white/10 space-y-3.5">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2 text-amber-300 font-display font-bold text-base">
-                      <Crown className="w-5 h-5 text-amber-400" />
-                      <span>Copa dos Campeões</span>
-                      <ProBadge compact />
-                    </div>
-                    <p className="text-xs text-stone-400 mt-1">
-                      Torneio estendido em 5 fases (Oitavas à Final) com estilos variados e +220 XP.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!isPro) {
-                      onOpenProModal();
-                      return;
-                    }
-                    setModalTier('copa_campeoes');
-                    setShowTournamentModal(true);
-                  }}
-                  className={`min-h-[46px] w-full rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 ${
-                    isPro
-                      ? 'bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-extrabold'
-                      : 'bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-200'
-                  }`}
-                >
-                  {!isPro && <Lock className="w-4 h-4" />}
-                  <span>
-                    {tournament?.active && tournament.tier === 'copa_campeoes'
-                      ? 'Continuar Copa PRO'
-                      : isPro
-                      ? 'Abrir Copa dos Campeões'
-                      : 'Liberar com PRO'}
-                  </span>
-                </button>
-              </section>
-
-              {/* Passa e Joga */}
-              <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 flex flex-col justify-between gap-3 md:col-span-2">
-                <div>
-                  <div className="flex items-center gap-2 text-stone-100 font-display font-bold text-base">
-                    <Smartphone className="w-5 h-5 text-emerald-400" />
-                    <span>Passa e Joga (Local)</span>
-                  </div>
-                  <p className="text-xs text-stone-400 mt-1">
-                    Jogue com amigos no mesmo celular com tela de proteção entre turnos.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={onStartPassAndPlay}
-                  className="min-h-[46px] w-full rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-sm"
-                >
-                  Iniciar Passa e Joga
-                </button>
-              </section>
-
-              {/* Online Aleatório & Sala Privada */}
-              <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10 flex flex-col justify-between gap-3 md:col-span-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2 text-stone-100 font-display font-bold text-base">
-                      <Globe className="w-5 h-5 text-emerald-400" />
+                    <div className="flex items-center gap-2 text-white font-display font-bold text-base">
+                      <Globe className="w-4 h-4 text-emerald-400" />
                       <span>Multiplayer Online</span>
                     </div>
-                    <p className="text-xs text-stone-400 mt-1">
-                      Matchmaking por modalidade/formato ou sala privada por link e código.
+                    <p className="text-xs text-stone-400 mt-0.5">
+                      Matchmaking rápido ({rules.modality} · {rules.format}) ou sala privada.
                     </p>
                   </div>
                   <button
@@ -722,28 +670,25 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                     }}
                     className={`min-h-[34px] px-2.5 rounded-xl border text-[11px] font-bold flex items-center gap-1 shrink-0 ${
                       isPro
-                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-200'
-                        : 'bg-black/40 border-white/10 text-stone-300'
+                        ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                        : 'bg-black/35 border-white/10 text-stone-300'
                     }`}
                   >
                     <Lock className="w-3 h-3 text-amber-400" />
                     <span>Sala Custom</span>
-                    {!isPro && <ProBadge compact />}
                   </button>
                 </div>
 
                 {roomError && (
-                  <div className="p-2 rounded-lg bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200">
+                  <div className="p-2.5 rounded-xl bg-rose-950/65 border border-rose-500/35 text-xs text-rose-200">
                     {roomError}
                   </div>
                 )}
 
-                {/* PRO Custom Private Room Drawer */}
                 {showCustomRoomBox && isPro && (
-                  <div className="p-3 rounded-xl bg-black/45 border border-amber-400/35 space-y-2">
-                    <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5" />
-                      <span>Sala Privada Customizada (PRO)</span>
+                  <div className="p-3 rounded-xl bg-black/35 border border-amber-400/30 space-y-2">
+                    <div className="text-xs font-bold text-amber-300">
+                      Sala Privada Customizada (PRO)
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <input
@@ -751,7 +696,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                         maxLength={30}
                         value={customRoomName}
                         onChange={(e) => setCustomRoomName(e.target.value)}
-                        placeholder="Nome da mesa (ex: Truco da Firma)"
+                        placeholder="Nome da mesa"
                         className="h-10 px-3 rounded-lg bg-[#121417] border border-white/15 text-xs text-white"
                       />
                       <input
@@ -759,7 +704,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                         maxLength={24}
                         value={customRoomPassword}
                         onChange={(e) => setCustomRoomPassword(e.target.value)}
-                        placeholder="Senha opcional da sala"
+                        placeholder="Senha opcional"
                         className="h-10 px-3 rounded-lg bg-[#121417] border border-white/15 text-xs text-white"
                       />
                     </div>
@@ -772,7 +717,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                         });
                         setShowCustomRoomBox(false);
                       }}
-                      className="min-h-[40px] w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-display font-extrabold text-xs"
+                      className="min-h-[40px] w-full rounded-xl bg-amber-400 hover:bg-amber-300 text-stone-950 font-display font-extrabold text-xs"
                     >
                       Criar Sala Customizada ({rules.modality} · {rules.format})
                     </button>
@@ -780,7 +725,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                 )}
 
                 {queueWaiting ? (
-                  <div className="p-3 rounded-xl bg-emerald-950/50 border border-emerald-500/40 flex items-center justify-between gap-2">
+                  <div className="p-3 rounded-xl bg-emerald-950/45 border border-emerald-500/35 flex items-center justify-between gap-2">
                     <div className="text-xs text-emerald-200">
                       Procurando mesa ({rules.modality} · {rules.format})...{' '}
                       <span className="font-mono-tab font-bold">{queueSeconds}s</span>
@@ -788,25 +733,25 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                     <button
                       type="button"
                       onClick={onLeaveQueue}
-                      className="min-h-[38px] px-3 rounded-lg bg-rose-800 text-white text-xs font-bold"
+                      className="min-h-[36px] px-3 rounded-lg bg-rose-800 text-white text-xs font-bold"
                     >
                       Cancelar
                     </button>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-2.5">
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={onJoinQueue}
-                        className="min-h-[44px] rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300 font-bold text-xs"
+                        className="min-h-[44px] rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 font-bold text-xs"
                       >
                         Fila Aleatória
                       </button>
                       <button
                         type="button"
                         onClick={() => onCreateOnlineRoom()}
-                        className="min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs"
+                        className="min-h-[44px] rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white font-bold text-xs"
                       >
                         Criar Sala
                       </button>
@@ -820,14 +765,14 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                           value={roomCodeInput}
                           onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
                           placeholder="Código da sala"
-                          className="w-full h-11 pl-9 pr-3 rounded-xl bg-black/50 border border-white/15 text-xs text-white font-mono-tab uppercase"
+                          className="w-full h-11 pl-9 pr-3 rounded-xl bg-black/40 border border-white/10 text-xs text-white font-mono-tab uppercase"
                         />
                       </div>
                       <button
                         type="button"
                         disabled={!roomCodeInput.trim()}
                         onClick={() => onJoinOnlineRoom(roomCodeInput.trim())}
-                        className="min-h-[44px] px-4 rounded-xl bg-amber-500 disabled:bg-white/10 text-stone-950 disabled:text-stone-500 font-bold text-xs"
+                        className="min-h-[44px] px-4 rounded-xl bg-amber-400 disabled:bg-white/10 text-stone-950 disabled:text-stone-500 font-bold text-xs"
                       >
                         Entrar
                       </button>
@@ -837,7 +782,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                         title="Assistir como espectador"
                         aria-label="Assistir como espectador"
                         onClick={() => onSpectateOnlineRoom(roomCodeInput.trim())}
-                        className="min-h-[44px] min-w-[44px] rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-40 text-amber-300 flex items-center justify-center"
+                        className="min-h-[44px] min-w-[44px] rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-40 border border-white/10 text-amber-300 flex items-center justify-center"
                       >
                         <Eye className="w-4 h-4" />
                       </button>
@@ -845,14 +790,142 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                   </div>
                 )}
               </section>
+
+              {/* Right: Copas & Torneios (Clean 3-row hairline directory) */}
+              <section className="rounded-2xl bg-[#181b20] border border-white/10 overflow-hidden">
+                <div className="px-4 sm:px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-white font-display font-bold text-base">
+                    <Trophy className="w-4 h-4 text-amber-400" />
+                    <span>Copas &amp; Torneios</span>
+                  </div>
+                  <span className="text-[11px] text-stone-400">Chaves e prêmios</span>
+                </div>
+
+                <div className="divide-y divide-white/10">
+                  {/* Torneios Online */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTorneioSubTab('chaves');
+                      onChangeTab('torneios');
+                    }}
+                    className="w-full px-4 sm:px-5 py-3.5 hover:bg-white/[0.03] flex items-center justify-between gap-3 text-left transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
+                        <Crown className="w-4 h-4 text-amber-400" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white truncate">Torneios Online</div>
+                        <div className="text-xs text-stone-400 truncate">
+                          Chaves ao vivo · +350 XP e patente exclusiva
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-bold text-amber-300 flex items-center gap-1 shrink-0">
+                      <span>Chaves</span>
+                      <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </button>
+
+                  {/* Copa do Boteco (Solo) */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalTier('copa_boteco');
+                      setShowTournamentModal(true);
+                    }}
+                    className="w-full px-4 sm:px-5 py-3.5 hover:bg-white/[0.03] flex items-center justify-between gap-3 text-left transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src="/src/assets/images/copa_boteco_trophy_1796813578592.jpg"
+                        alt="Copa do Boteco"
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-xl object-cover shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white flex items-center gap-1.5 truncate">
+                          <Swords className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span>Copa do Boteco (Solo)</span>
+                        </div>
+                        <div className="text-xs text-stone-400 truncate">
+                          Desafio offline em 3 fases contra campeões
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-bold text-emerald-300 flex items-center gap-1 shrink-0">
+                      <span>
+                        {tournament?.active && tournament.tier !== 'copa_campeoes' ? 'Continuar' : 'Abrir'}
+                      </span>
+                      <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </button>
+
+                  {/* Copa dos Campeões PRO */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isPro) {
+                        onOpenProModal();
+                        return;
+                      }
+                      setModalTier('copa_campeoes');
+                      setShowTournamentModal(true);
+                    }}
+                    className="w-full px-4 sm:px-5 py-3.5 hover:bg-white/[0.03] flex items-center justify-between gap-3 text-left transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0">
+                        {isPro ? (
+                          <Crown className="w-4 h-4 text-amber-400" />
+                        ) : (
+                          <Lock className="w-4 h-4 text-amber-400" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white flex items-center gap-1.5 truncate">
+                          <span>Copa dos Campeões</span>
+                          <ProBadge compact />
+                        </div>
+                        <div className="text-xs text-stone-400 truncate">
+                          5 fases eliminatórias · +220 XP e +180 moedas
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-bold text-amber-300 flex items-center gap-1 shrink-0">
+                      <span>
+                        {tournament?.active && tournament.tier === 'copa_campeoes'
+                          ? 'Continuar'
+                          : isPro
+                          ? 'Abrir'
+                          : 'PRO'}
+                      </span>
+                      <ChevronRight className="w-4 h-4" />
+                    </span>
+                  </button>
+                </div>
+              </section>
             </div>
 
-            {/* Share App to Earn Store Points (+7 up to 3x) */}
-            <ShareRewardCard
-              profile={profile}
-              onClaimShareReward={onClaimShareReward}
-              compact
-            />
+            {/* Quiet Bottom Strip */}
+            <PWAInstallBannerCard compact />
+
+            {!isPro && (
+              <button
+                type="button"
+                onClick={onOpenProModal}
+                className="w-full px-4 py-3 rounded-2xl bg-[#181b20] hover:bg-[#1d2128] border border-amber-400/25 flex items-center justify-between gap-3 text-left transition"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Zap className="w-4 h-4 text-amber-400 shrink-0" />
+                  <div className="text-xs text-stone-300 truncate">
+                    <strong className="text-amber-200">Truco PRO Vitalício</strong> · Zero anúncios, salas com senha e mesas VIP (R$ 14,90)
+                  </div>
+                </div>
+                <span className="text-xs font-extrabold text-amber-300 shrink-0">Ver PRO</span>
+              </button>
+            )}
           </div>
         )}
 
@@ -1041,7 +1114,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
 
       {/* Bottom Mobile Thumb Navigation */}
       <nav className="fixed bottom-0 left-0 right-0 z-30 bg-[#121417]/95 backdrop-blur-md border-t border-white/10 pb-safe">
-        <div className="max-w-4xl mx-auto grid grid-cols-5 h-16">
+        <div className="max-w-5xl mx-auto grid grid-cols-5 h-16">
           {(
             [
               { id: 'jogar', label: 'Jogar', icon: Play },

@@ -9,7 +9,8 @@ interface PlayingCardProps {
   modality?: Modality;
   vira?: Card | null;
   cardBack?: CardBackId;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'sm' | 'md' | 'trickLeader' | 'lg';
+  trickStatus?: 'winning_mine' | 'winning_rival' | 'tied';
   disabled?: boolean;
   highlighted?: boolean;
   hinted?: boolean;
@@ -39,6 +40,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   vira = null,
   cardBack = 'classico',
   size = 'lg',
+  trickStatus,
   disabled = false,
   highlighted = false,
   hinted = false,
@@ -51,6 +53,8 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
       ? 'w-12 h-[4.5rem] rounded-lg'
       : size === 'md'
       ? 'w-16 h-24 rounded-xl'
+      : size === 'trickLeader'
+      ? 'w-[4.75rem] h-[7.1rem] sm:w-[5.25rem] sm:h-[7.85rem] rounded-2xl'
       : 'w-[5.25rem] h-[7.6rem] sm:w-24 sm:h-36 rounded-2xl';
 
   if (faceDown || hiddenBlind || !card) {
@@ -84,9 +88,30 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   const symbol = SUIT_SYMBOL[card.suit];
 
   const rankSize =
-    size === 'sm' ? 'text-xs' : size === 'md' ? 'text-base' : 'text-xl sm:text-2xl';
+    size === 'sm'
+      ? 'text-xs'
+      : size === 'md'
+      ? 'text-base'
+      : size === 'trickLeader'
+      ? 'text-lg sm:text-xl'
+      : 'text-xl sm:text-2xl';
   const centerSuitSize =
-    size === 'sm' ? 'text-lg' : size === 'md' ? 'text-2xl' : 'text-4xl sm:text-5xl';
+    size === 'sm'
+      ? 'text-lg'
+      : size === 'md'
+      ? 'text-2xl'
+      : size === 'trickLeader'
+      ? 'text-3xl sm:text-4xl'
+      : 'text-4xl sm:text-5xl';
+
+  const trickStatusClasses =
+    trickStatus === 'winning_mine'
+      ? 'ring-2 ring-emerald-400 shadow-lg shadow-emerald-500/40 -translate-y-1.5'
+      : trickStatus === 'winning_rival'
+      ? 'ring-2 ring-rose-400 shadow-lg shadow-rose-500/40 -translate-y-1.5'
+      : trickStatus === 'tied'
+      ? 'ring-2 ring-amber-400 shadow-lg shadow-amber-500/35 -translate-y-1'
+      : '';
 
   return (
     <button
@@ -94,7 +119,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
       onClick={onClick}
       disabled={disabled || !onClick}
       aria-label={`${card.rank} de ${card.suit}${zap ? ' Zap' : manilha ? ' Manilha' : ''}`}
-      className={`relative select-none bg-[#fafaf9] text-stone-900 shadow-xl transition-transform duration-150 flex flex-col justify-between p-1.5 sm:p-2 overflow-hidden ${sizeClasses} ${
+      className={`relative select-none bg-[#fafaf9] text-stone-900 shadow-xl transition-all duration-200 flex flex-col justify-between p-1.5 sm:p-2 overflow-hidden ${sizeClasses} ${
         zap
           ? 'border-2 border-emerald-500 ring-2 ring-amber-400/80 shadow-emerald-500/25'
           : manilha
@@ -106,7 +131,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
           : 'cursor-default'
       } ${disabled && onClick ? 'opacity-65' : ''} ${
         highlighted ? '-translate-y-2 ring-2 ring-emerald-400' : ''
-      } ${hinted ? 'ring-3 ring-amber-400 -translate-y-1.5' : ''}`}
+      } ${hinted ? 'ring-3 ring-amber-400 -translate-y-1.5' : ''} ${trickStatusClasses}`}
     >
       {/* Top left corner */}
       <div className={`flex flex-col items-center leading-none self-start ${isRed ? 'text-red-600' : 'text-stone-950'}`}>
