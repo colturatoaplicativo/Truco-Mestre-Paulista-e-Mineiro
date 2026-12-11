@@ -296,7 +296,15 @@ export function dealNewHandState(prev: MatchState): MatchState {
           id: `especial_${Date.now()}`,
           type: 'mao_especial',
           title: prev.rules.modality === 'paulista' ? 'MÃO DE 11!' : 'MÃO DE 10!',
-          subtitle: `${maoEspecialTeam === 0 ? 'Sua equipe' : 'Adversário'} decide se joga ou corre`,
+          subtitle: `${
+            prev.rules.format === '2v2'
+              ? maoEspecialTeam === 0
+                ? 'Dupla A'
+                : 'Dupla B'
+              : maoEspecialTeam === 0
+              ? 'Jogador 1'
+              : 'Jogador 2'
+          } decide se joga ou corre`,
           team: maoEspecialTeam,
         }
       : null,
@@ -352,6 +360,10 @@ export function createInitialMatch(params: {
     signalsUsedInHand: {},
     turnDeadlineAt: null,
     passAndPlayRevealSeat: null,
+    series:
+      params.rules.seriesMode === 'best_of_3'
+        ? { targetWins: 2, wins: [0, 0], gameNumber: 1 }
+        : null,
   };
 
   return dealNewHandState(initial);
@@ -397,9 +409,15 @@ export function finalizeHand(
     summary:
       winningTeam === 'tie'
         ? `Mão #${state.handNumber}: Cangada total (0 pts)`
-        : `Mão #${state.handNumber}: ${winningTeam === 0 ? 'Nós' : 'Eles'} +${pointsAwarded} ${
-            folded ? '(Correu)' : ''
-          }`,
+        : `Mão #${state.handNumber}: ${
+            state.rules.format === '2v2'
+              ? winningTeam === 0
+                ? 'Dupla A'
+                : 'Dupla B'
+              : winningTeam === 0
+              ? 'Jog. 1'
+              : 'Jog. 2'
+          } +${pointsAwarded}${folded ? ' (Correu)' : ''}`,
   };
 
   const matchWinner: 0 | 1 | null =
@@ -433,6 +451,17 @@ export function finalizeHand(
     };
   }
 
+  const updatedSeries =
+    state.series && matchWinner !== null
+      ? {
+          ...state.series,
+          wins: [
+            state.series.wins[0] + (matchWinner === 0 ? 1 : 0),
+            state.series.wins[1] + (matchWinner === 1 ? 1 : 0),
+          ] as [number, number],
+        }
+      : state.series;
+
   return {
     ...state,
     scores: newScores,
@@ -443,7 +472,27 @@ export function finalizeHand(
     history: [entry, ...state.history].slice(0, 12),
     lastBanner: banner,
     turnDeadlineAt: null,
+    series: updatedSeries,
   };
+}
+
+export function advanceSeriesNextGame(state: MatchState): MatchState {
+  if (!state.series) return state;
+  const resetBase: MatchState = {
+    ...state,
+    scores: [0, 0],
+    handNumber: 0,
+    winnerTeam: null,
+    isShutout: false,
+    history: [],
+    lastImpact: null,
+    lastBanner: null,
+    series: {
+      ...state.series,
+      gameNumber: state.series.gameNumber + 1,
+    },
+  };
+  return dealNewHandState(resetBase);
 }
 
 export function applyPlayCard(
@@ -667,6 +716,20 @@ export function applyMaoEspecialDecision(
   };
 
   const teamSeats = state.seats.filter((s) => s.team === state.maoEspecialTeam);
+  const allHumansAccepted = teamSeats
+    .filter((s) => !s.isBot)
+    .every((s) => updatedDecisions[s.seatIndex] === 'play');
+
+  // If all human teammates (or all bots on an all-bot team) agreed to play,
+  // bot teammates automatically follow along so the hand never deadlocks.
+  if (allHumansAccepted && (!seat.isBot || teamSeats.every((s) => s.isBot))) {
+    teamSeats.forEach((s) => {
+      if (s.isBot) {
+        updatedDecisions[s.seatIndex] = 'play';
+      }
+    });
+  }
+
   const allAccepted = teamSeats.every((s) => updatedDecisions[s.seatIndex] === 'play');
 
   if (allAccepted) {

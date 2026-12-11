@@ -164,6 +164,7 @@ class MultiplayerClient {
     isCreator?: boolean;
     isPro?: boolean;
     password?: string;
+    spectator?: boolean;
   }) {
     this.send({ type: 'join_room', ...params });
   }
@@ -230,6 +231,10 @@ class MultiplayerClient {
 
   public requestRematch(roomCode: string) {
     this.send({ type: 'rematch', roomCode });
+  }
+
+  public nextSeriesGame(roomCode: string) {
+    this.send({ type: 'next_series_game', roomCode });
   }
 
   // --- Social & Chat ---

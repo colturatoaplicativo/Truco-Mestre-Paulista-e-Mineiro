@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   Check,
   Copy,
+  Eye,
   Lock,
   MessageSquare,
   Play,
@@ -174,7 +175,9 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
             Código <strong className="font-mono-tab text-stone-200">{lobby.roomCode}</strong> ·{' '}
             {lobby.rules.modality === 'paulista' ? 'Truco Paulista' : 'Truco Mineiro'} ·{' '}
             {lobby.rules.format}
+            {lobby.rules.seriesMode === 'best_of_3' ? ' · Melhor de 3 (Queda)' : ''}
             {lobby.rules.noTruco ? ' · Sem Truco' : ''}
+            {(lobby.spectators?.length || 0) > 0 ? ` · ${lobby.spectators!.length} assistindo` : ''}
           </p>
         </div>
         <button
@@ -358,30 +361,37 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
 
       {/* Host & Player Footer Actions */}
       <div className="mt-4 pt-3 border-t border-white/10 flex flex-col gap-2">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onToggleReady}
-            className={`min-h-[48px] flex-1 rounded-xl font-bold text-sm ${
-              mySeat?.ready
-                ? 'bg-emerald-500 text-stone-950'
-                : 'bg-white/10 hover:bg-white/15 text-white'
-            }`}
-          >
-            {mySeat?.ready ? 'Pronto ✓' : 'Marcar Pronto'}
-          </button>
-
-          {isHost && lobby.seats.some((s) => !s.playerId && !s.isBot) && (
+        {!mySeat ? (
+          <div className="min-h-[48px] px-4 rounded-xl bg-black/45 border border-amber-400/30 text-amber-200 text-xs font-semibold flex items-center justify-center gap-2">
+            <Eye className="w-4 h-4 text-amber-300" />
+            <span>Modo Espectador · Aguardando início da partida</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onAddBot}
-              className="min-h-[48px] px-4 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 font-bold text-xs flex items-center gap-1"
+              onClick={onToggleReady}
+              className={`min-h-[48px] flex-1 rounded-xl font-bold text-sm ${
+                mySeat?.ready
+                  ? 'bg-emerald-500 text-stone-950'
+                  : 'bg-white/10 hover:bg-white/15 text-white'
+              }`}
             >
-              <Plus className="w-4 h-4" />
-              <span>Adicionar Robô</span>
+              {mySeat?.ready ? 'Pronto ✓' : 'Marcar Pronto'}
             </button>
-          )}
-        </div>
+
+            {isHost && lobby.seats.some((s) => !s.playerId && !s.isBot) && (
+              <button
+                type="button"
+                onClick={onAddBot}
+                className="min-h-[48px] px-4 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 font-bold text-xs flex items-center gap-1"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Adicionar Robô</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {isHost && (
           <button

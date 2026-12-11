@@ -7,6 +7,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import {
   GameFormat,
+  LeaderboardEntry,
   MatchRulesConfig,
   MatchState,
   Modality,
@@ -41,6 +42,7 @@ import {
   registerSocialPresence,
 } from './server/socialAndTournament.ts';
 import {
+  advanceSeriesNextGame,
   applyCallTruco,
   applyMaoEspecialDecision,
   applyPlayCard,
@@ -367,6 +369,14 @@ function sanitizeProfilePayload(
       typeof obj.shareRewardsClaimed === 'number'
         ? Math.max(0, Math.min(SHARE_REWARD_MAX_COUNT, Math.floor(obj.shareRewardsClaimed)))
         : 0,
+    dailyCheckInStreak:
+      typeof obj.dailyCheckInStreak === 'number'
+        ? Math.max(0, Math.min(7, Math.floor(obj.dailyCheckInStreak)))
+        : existingProfile?.dailyCheckInStreak || 0,
+    lastCheckInDate:
+      typeof obj.lastCheckInDate === 'string'
+        ? obj.lastCheckInDate.slice(0, 16)
+        : existingProfile?.lastCheckInDate || null,
   };
   const unlocks = computeUnlocksForProfile(merged);
   merged.unlockedThemes = unlocks.unlockedThemes;
@@ -391,6 +401,7 @@ interface RoomRecord {
   passwordHash?: string;
   match: MatchState | null;
   sockets: Map<string, WebSocket>;
+  spectatorSockets?: Map<string, { name: string; ws: WebSocket }>;
   afkCount: Record<number, number>;
   lastChatAt: Record<string, number>;
   botTimer?: NodeJS.Timeout;
@@ -528,12 +539,17 @@ function createEmptySeat(seatIndex: number, format: GameFormat): PlayerSeat {
   };
 }
 
-function sanitizeMatchForPlayer(match: MatchState, viewerPlayerId: string): MatchState {
+function sanitizeMatchForPlayer(
+  match: MatchState,
+  viewerPlayerId: string,
+  spectatorsCount = 0
+): MatchState {
   const viewerSeat = match.seats.find((s) => s.playerId === viewerPlayerId);
   const viewerTeam = viewerSeat?.team ?? null;
 
   return {
     ...match,
+    spectatorsCount,
     seats: match.seats.map((s) => {
       const canSeeHand =
         !match.isMaoDeFerro &&
@@ -697,9 +713,15 @@ function launchTournamentMatchRoom(t: OnlineTournamentState, m: OnlineTournament
 }
 
 function broadcastRoom(room: RoomRecord) {
+  const seriesDone =
+    !room.match?.series ||
+    (room.match.winnerTeam !== null &&
+      room.match.series.wins[room.match.winnerTeam] >= room.match.series.targetWins);
+
   if (
     room.match?.phase === 'match_over' &&
     room.match.winnerTeam !== null &&
+    seriesDone &&
     room.match.tournamentId &&
     room.match.tournamentMatchId
   ) {
@@ -716,13 +738,31 @@ function broadcastRoom(room: RoomRecord) {
     }
   }
 
+  const spectatorsMap = room.spectatorSockets || new Map<string, { name: string; ws: WebSocket }>();
+  room.lobby.spectators = Array.from(spectatorsMap.entries()).map(([playerId, info]) => ({
+    playerId,
+    name: info.name,
+  }));
+  const specCount = spectatorsMap.size;
+
   for (const [playerId, ws] of room.sockets.entries()) {
     if (ws.readyState !== WebSocket.OPEN) continue;
     ws.send(
       JSON.stringify({
         type: 'room_update',
         lobby: room.lobby,
-        match: room.match ? sanitizeMatchForPlayer(room.match, playerId) : null,
+        match: room.match ? sanitizeMatchForPlayer(room.match, playerId, specCount) : null,
+      })
+    );
+  }
+
+  for (const [specId, info] of spectatorsMap.entries()) {
+    if (info.ws.readyState !== WebSocket.OPEN) continue;
+    info.ws.send(
+      JSON.stringify({
+        type: 'room_update',
+        lobby: room.lobby,
+        match: room.match ? sanitizeMatchForPlayer(room.match, specId, specCount) : null,
       })
     );
   }
@@ -743,7 +783,7 @@ function scheduleRoomBotIfNeeded(room: RoomRecord) {
       room.match = dealNewHandState(room.match);
       broadcastRoom(room);
       scheduleRoomBotIfNeeded(room);
-    }, 2200);
+    }, 3000);
     return;
   }
 
@@ -777,6 +817,11 @@ function scheduleRoomBotIfNeeded(room: RoomRecord) {
 
   if (actingBotSeat === null) return;
   const seatIdx = actingBotSeat;
+  const trickJustFinished =
+    match.phase === 'playing' &&
+    match.trickCards.length === 0 &&
+    (match.lastTrickCards?.length || 0) > 0;
+  const botDelay = trickJustFinished ? 2350 : 1550;
 
   room.botTimer = setTimeout(() => {
     if (!room.match) return;
@@ -793,7 +838,7 @@ function scheduleRoomBotIfNeeded(room: RoomRecord) {
     }
     broadcastRoom(room);
     scheduleRoomBotIfNeeded(room);
-  }, 850);
+  }, botDelay);
 }
 
 // AFK & Matchmaking cleanup interval (runs every 1s)
@@ -1067,6 +1112,31 @@ async function startServer() {
     }
     saveAccounts();
     return res.json({ profile: account.profile });
+  });
+
+  // Public Leaderboard (non-PII fields only)
+  app.get('/api/leaderboard', (_req, res) => {
+    const entries: LeaderboardEntry[] = [];
+    for (const acc of accountsByEmail.values()) {
+      const p = acc.profile;
+      const rankTitle = p.activeExclusiveRank || getRankForXp(p.xp).current.title;
+      entries.push({
+        playerId: acc.uid,
+        nickname: p.settings?.nickname || 'Jogador',
+        avatarId: p.settings?.avatarId || 'zap_clubs',
+        xp: p.xp || 0,
+        rankTitle,
+        wins: p.stats?.geral?.wins || 0,
+        gamesPlayed: p.stats?.geral?.gamesPlayed || 0,
+        bestStreak: p.stats?.geral?.bestStreak || 0,
+        shutouts: p.stats?.geral?.shutouts || 0,
+        tournamentWins: (p.tournamentWins || 0) + (p.onlineTournamentWins || 0),
+        isPro: Boolean(p.isPro) || isCreatorEmail(acc.email),
+        isCreator: isCreatorEmail(acc.email),
+      });
+    }
+    entries.sort((a, b) => b.xp - a.xp || b.wins - a.wins);
+    return res.json({ entries: entries.slice(0, 100) });
   });
 
   // --- Truco PRO Pix Activation, Email Notification & Direct Creator Release ---
@@ -1516,6 +1586,7 @@ async function startServer() {
             noTruco: Boolean(rules?.noTruco),
             autoMaoDeFerro: rules?.autoMaoDeFerro !== false,
             difficulty: rules?.difficulty || 'experiente',
+            seriesMode: rules?.seriesMode === 'best_of_3' ? 'best_of_3' : 'single',
           };
           const total = getTotalSeats(safeRules.format);
           const seats: PlayerSeat[] = [];
@@ -1562,7 +1633,7 @@ async function startServer() {
         }
 
         if (msg.type === 'join_room') {
-          const { roomCode, playerId, name, avatarId, isCreator, isPro, password } = msg;
+          const { roomCode, playerId, name, avatarId, isCreator, isPro, password, spectator } = msg;
           const cleanCode = String(roomCode || '').trim().toUpperCase();
           const room = rooms.get(cleanCode);
           if (!room) {
@@ -1592,10 +1663,11 @@ async function startServer() {
 
           attachedPlayerId = incomingId;
           attachedRoomCode = cleanCode;
-          room.sockets.set(attachedPlayerId, ws);
 
           // Reconnect existing seat by playerId
           if (existingSeat) {
+            room.sockets.set(attachedPlayerId, ws);
+            room.spectatorSockets?.delete(attachedPlayerId);
             existingSeat.connected = true;
             if (isCreator) existingSeat.isCreator = true;
             if (isPro) existingSeat.isPro = true;
@@ -1615,16 +1687,25 @@ async function startServer() {
             return;
           }
 
-          if (room.lobby.started) {
-            ws.send(JSON.stringify({ type: 'error', message: 'A partida desta sala já começou.' }));
+          // Join as spectator if requested or if match already started
+          if (room.lobby.started || Boolean(spectator)) {
+            if (!room.spectatorSockets) room.spectatorSockets = new Map();
+            const safeName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 24) : 'Espectador';
+            room.spectatorSockets.set(attachedPlayerId, { name: safeName, ws });
+            broadcastRoom(room);
             return;
           }
 
           const openSeat = room.lobby.seats.find((s) => !s.playerId && !s.isBot);
           if (!openSeat) {
-            ws.send(JSON.stringify({ type: 'error', message: 'A sala está lotada.' }));
+            // Room full in lobby -> allow spectating
+            if (!room.spectatorSockets) room.spectatorSockets = new Map();
+            const safeName = typeof name === 'string' && name.trim() ? name.trim().slice(0, 24) : 'Espectador';
+            room.spectatorSockets.set(attachedPlayerId, { name: safeName, ws });
+            broadcastRoom(room);
             return;
           }
+          room.sockets.set(attachedPlayerId, ws);
           openSeat.playerId = attachedPlayerId;
           openSeat.name = typeof name === 'string' ? name.slice(0, 24) : 'Convidado';
           openSeat.avatarId = typeof avatarId === 'string' ? avatarId : 'zap_clubs';
@@ -1641,6 +1722,7 @@ async function startServer() {
           const leavingRoom = rooms.get(code);
           if (leavingRoom && attachedPlayerId) {
             leavingRoom.sockets.delete(attachedPlayerId);
+            leavingRoom.spectatorSockets?.delete(attachedPlayerId);
             const seat = leavingRoom.lobby.seats.find((s) => s.playerId === attachedPlayerId);
             if (seat) seat.connected = false;
             if (leavingRoom.match) {
@@ -1778,6 +1860,8 @@ async function startServer() {
         }
 
         if (msg.type === 'rematch' && room.match?.phase === 'match_over') {
+          const actorSeat = room.match.seats.find((s) => s.playerId === attachedPlayerId);
+          if (!actorSeat) return;
           room.match = createInitialMatch({
             matchId: `room_${room.lobby.roomCode}_${Date.now()}`,
             mode: room.match.mode,
@@ -1786,6 +1870,20 @@ async function startServer() {
           });
           broadcastRoom(room);
           scheduleRoomBotIfNeeded(room);
+          return;
+        }
+
+        if (msg.type === 'next_series_game' && room.match?.phase === 'match_over' && room.match.series) {
+          const actorSeat = room.match.seats.find((s) => s.playerId === attachedPlayerId);
+          if (!actorSeat) return;
+          const seriesOver =
+            room.match.winnerTeam !== null &&
+            room.match.series.wins[room.match.winnerTeam] >= room.match.series.targetWins;
+          if (!seriesOver) {
+            room.match = advanceSeriesNextGame(room.match);
+            broadcastRoom(room);
+            scheduleRoomBotIfNeeded(room);
+          }
           return;
         }
 
@@ -1994,6 +2092,7 @@ async function startServer() {
       if (attachedRoomCode && attachedPlayerId) {
         const room = rooms.get(attachedRoomCode);
         if (room) {
+          room.spectatorSockets?.delete(attachedPlayerId);
           const seat = room.lobby.seats.find((s) => s.playerId === attachedPlayerId);
           if (seat) seat.connected = false;
           if (room.match) {

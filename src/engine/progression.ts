@@ -200,6 +200,57 @@ export function getTodayDateKey(): string {
   ).padStart(2, '0')}`;
 }
 
+export function getYesterdayDateKey(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export const DAILY_CHECKIN_REWARDS: { day: number; coins: number; xp: number }[] = [
+  { day: 1, coins: 15, xp: 10 },
+  { day: 2, coins: 25, xp: 15 },
+  { day: 3, coins: 35, xp: 20 },
+  { day: 4, coins: 50, xp: 25 },
+  { day: 5, coins: 75, xp: 35 },
+  { day: 6, coins: 100, xp: 45 },
+  { day: 7, coins: 180, xp: 75 },
+];
+
+export function getDailyCheckInStatus(
+  profile: Pick<UserProfileState, 'dailyCheckInStreak' | 'lastCheckInDate'>
+): {
+  claimedToday: boolean;
+  currentStreak: number;
+  nextDayIndex: number;
+  nextReward: { day: number; coins: number; xp: number };
+} {
+  const today = getTodayDateKey();
+  const yesterday = getYesterdayDateKey();
+  const last = profile.lastCheckInDate || null;
+  const rawStreak = Math.max(0, Math.min(7, Number(profile.dailyCheckInStreak || 0)));
+
+  if (last === today) {
+    const dayIdx = rawStreak > 0 ? rawStreak : 1;
+    return {
+      claimedToday: true,
+      currentStreak: dayIdx,
+      nextDayIndex: dayIdx,
+      nextReward: DAILY_CHECKIN_REWARDS[dayIdx - 1] || DAILY_CHECKIN_REWARDS[0],
+    };
+  }
+
+  const continued = last === yesterday && rawStreak > 0;
+  const nextDayIndex = continued ? (rawStreak % 7) + 1 : 1;
+  return {
+    claimedToday: false,
+    currentStreak: continued ? rawStreak : 0,
+    nextDayIndex,
+    nextReward: DAILY_CHECKIN_REWARDS[nextDayIndex - 1] || DAILY_CHECKIN_REWARDS[0],
+  };
+}
+
 export function generateDailyMissions(dateKey: string): DailyMission[] {
   const pool: Omit<DailyMission, 'progress' | 'claimed'>[] = [
     { id: 'm_win_2', title: 'Vença 2 partidas hoje', target: 2, xpReward: 90, kind: 'win_any' },
@@ -294,6 +345,8 @@ export function createGuestProfile(): UserProfileState {
     tournamentWins: 0,
     onlineTournamentWins: 0,
     shareRewardsClaimed: 0,
+    dailyCheckInStreak: 0,
+    lastCheckInDate: null,
   };
 }
 

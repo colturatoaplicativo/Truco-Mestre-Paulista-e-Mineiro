@@ -13,7 +13,7 @@ export const TrucoImpactOverlay: React.FC<TrucoImpactOverlayProps> = ({ impact, 
   return (
     <div
       key={impact.id}
-      className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden"
+      className="pointer-events-none fixed inset-0 z-50 flex flex-col items-center justify-center pb-24 sm:pb-12 overflow-hidden"
       aria-live="assertive"
     >
       {/* PRO golden radial flash */}

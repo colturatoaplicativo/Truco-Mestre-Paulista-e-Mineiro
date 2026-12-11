@@ -196,6 +196,12 @@ class SoundEngine {
     this.tone(587, 0.09, 'triangle', 0.11);
     this.tone(784, 0.1, 'sine', 0.1, 0.06);
   }
+
+  public playTurnNotify() {
+    this.vibrate([18, 28, 18]);
+    this.tone(523, 0.09, 'sine', 0.11);
+    this.tone(659, 0.13, 'triangle', 0.12, 0.08);
+  }
 }
 
 export const soundEngine = new SoundEngine();

@@ -114,12 +114,15 @@ export interface AnimatedTableReaction {
   timestamp: number;
 }
 
+export type SeriesMode = 'single' | 'best_of_3';
+
 export interface MatchRulesConfig {
   modality: Modality;
   format: GameFormat;
   noTruco: boolean;
   autoMaoDeFerro: boolean;
   difficulty: BotDifficulty;
+  seriesMode?: SeriesMode;
 }
 
 export type HandPhase =
@@ -173,6 +176,12 @@ export interface MatchState {
   passAndPlayRevealSeat: number | null;
   tournamentId?: string;
   tournamentMatchId?: string;
+  series?: {
+    targetWins: number;
+    wins: [number, number];
+    gameNumber: number;
+  } | null;
+  spectatorsCount?: number;
 }
 
 export interface ModeStats {
@@ -275,6 +284,8 @@ export interface UserProfileState {
   tournamentWins: number;
   onlineTournamentWins: number;
   shareRewardsClaimed: number;
+  dailyCheckInStreak?: number;
+  lastCheckInDate?: string | null;
 }
 
 export interface TournamentMatchNode {
@@ -356,6 +367,7 @@ export interface OnlineLobbyState {
   swapRequest: SwapRequest | null;
   started: boolean;
   lobbyBubbles?: LobbyChatBubble[];
+  spectators?: { playerId: string; name: string }[];
 }
 
 // --- Shop ---
@@ -443,3 +455,19 @@ export interface ProPendingRequestItem {
   registrationData?: ProRegistrationSnapshot;
 }
 
+export interface LeaderboardEntry {
+  playerId: string;
+  nickname: string;
+  avatarId: string;
+  xp: number;
+  rankTitle: string;
+  wins: number;
+  gamesPlayed: number;
+  bestStreak: number;
+  shutouts: number;
+  tournamentWins: number;
+  isPro?: boolean;
+  isCreator?: boolean;
+  isFriend?: boolean;
+  isSelf?: boolean;
+}

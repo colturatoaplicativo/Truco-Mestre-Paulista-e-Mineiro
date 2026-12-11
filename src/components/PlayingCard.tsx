@@ -13,6 +13,7 @@ interface PlayingCardProps {
   disabled?: boolean;
   highlighted?: boolean;
   hinted?: boolean;
+  coverPreview?: boolean;
   onClick?: () => void;
   label?: string;
 }
@@ -41,6 +42,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   disabled = false,
   highlighted = false,
   hinted = false,
+  coverPreview = false,
   onClick,
   label,
 }) => {
@@ -134,10 +136,16 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
         </span>
       ) : null}
 
-      {hinted && (
-        <span className="absolute bottom-1 left-1/2 -translate-x-1/2 bg-amber-400 text-stone-950 text-[9px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
-          Dica
+      {coverPreview ? (
+        <span className="absolute bottom-1 left-1/2 -translate-x-1/2 bg-stone-900/90 border border-amber-400/70 text-amber-300 text-[9px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
+          Cobrir
         </span>
+      ) : (
+        hinted && (
+          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 bg-amber-400 text-stone-950 text-[9px] font-bold px-1.5 py-0.5 rounded shadow whitespace-nowrap">
+            Dica
+          </span>
+        )
       )}
     </button>
   );

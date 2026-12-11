@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Award, Coins, Crown, Play, Plus, Swords, Trophy, Users } from 'lucide-react';
+import { Award, Coins, Crown, Eye, Play, Plus, Swords, Trophy, Users } from 'lucide-react';
 import {
   GameFormat,
   Modality,
@@ -24,6 +24,7 @@ interface OnlineTournamentViewProps {
   onJoinTournament: (tournamentId: string) => void;
   onStartTournament: (tournamentId: string) => void;
   onJoinMatchRoom: (roomCode: string) => void;
+  onSpectateMatchRoom?: (roomCode: string) => void;
 }
 
 export const OnlineTournamentView: React.FC<OnlineTournamentViewProps> = ({
@@ -36,6 +37,7 @@ export const OnlineTournamentView: React.FC<OnlineTournamentViewProps> = ({
   onJoinTournament,
   onStartTournament,
   onJoinMatchRoom,
+  onSpectateMatchRoom,
 }) => {
   const [title, setTitle] = useState('');
   const [modality, setModality] = useState<Modality>('paulista');
@@ -54,6 +56,8 @@ export const OnlineTournamentView: React.FC<OnlineTournamentViewProps> = ({
     const isMyMatch =
       m.slotA?.playerId === playerId || m.slotB?.playerId === playerId;
     const canEnter = isMyMatch && m.status === 'in_progress' && Boolean(m.roomCode);
+    const canSpectate =
+      !isMyMatch && m.status === 'in_progress' && Boolean(m.roomCode) && Boolean(onSpectateMatchRoom);
 
     return (
       <div
@@ -107,6 +111,17 @@ export const OnlineTournamentView: React.FC<OnlineTournamentViewProps> = ({
           >
             <Play className="w-4 h-4" />
             <span>Entrar na Minha Mesa</span>
+          </button>
+        )}
+
+        {canSpectate && m.roomCode && onSpectateMatchRoom && (
+          <button
+            type="button"
+            onClick={() => onSpectateMatchRoom(m.roomCode!)}
+            className="min-h-[40px] w-full rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-stone-200 font-bold text-xs flex items-center justify-center gap-1.5"
+          >
+            <Eye className="w-4 h-4 text-amber-300" />
+            <span>Assistir Ao Vivo</span>
           </button>
         )}
       </div>

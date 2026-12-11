@@ -5,7 +5,9 @@ import {
   Bot,
   Coins,
   Crown,
+  Eye,
   Globe,
+  GraduationCap,
   HelpCircle,
   KeyRound,
   Lock,
@@ -32,6 +34,7 @@ import {
   OnlineTournamentState,
   PlayerSettings,
   ProPendingRequestItem,
+  SeriesMode,
   ShopItem,
   SocialUserDirectoryItem,
   TableThemeId,
@@ -42,6 +45,8 @@ import { AVATAR_OPTIONS, getRankForXp, isCreatorEmail, isProAccount } from '../e
 import { MissionsTab, SettingsTab, StatsTab } from './ModalsAndTabs.tsx';
 import { ShopView } from './ShopView.tsx';
 import { OnlineTournamentView } from './OnlineTournamentView.tsx';
+import { LeaderboardView } from './LeaderboardView.tsx';
+import { DailyCheckInCard } from './DailyCheckInCard.tsx';
 import { SocialChatView } from './SocialChatView.tsx';
 import { CreatorBadge, ProBadge } from './CreatorBadge.tsx';
 import { PWAInstallBannerCard, PWAInstallHeaderButton } from './PWAInstallPrompt.tsx';
@@ -68,9 +73,12 @@ interface HomeHubProps {
   onLeaveQueue: () => void;
   onCreateOnlineRoom: (custom?: { roomName?: string; password?: string }) => void;
   onJoinOnlineRoom: (code: string) => void;
+  onSpectateOnlineRoom: (code: string) => void;
   onOpenAuth: () => void;
   onOpenRules: () => void;
+  onOpenTutorial: () => void;
   onOpenProModal: () => void;
+  onClaimCheckIn: () => { coins: number; xp: number; day: number } | null;
   onUpdateSettings: (patch: Partial<PlayerSettings>) => void;
   onClaimMission: (missionId: string) => void;
   onSelectTheme: (theme: TableThemeId) => void;
@@ -142,9 +150,12 @@ export const HomeHub: React.FC<HomeHubProps> = ({
   onLeaveQueue,
   onCreateOnlineRoom,
   onJoinOnlineRoom,
+  onSpectateOnlineRoom,
   onOpenAuth,
   onOpenRules,
+  onOpenTutorial,
   onOpenProModal,
+  onClaimCheckIn,
   onUpdateSettings,
   onClaimMission,
   onSelectTheme,
@@ -194,6 +205,7 @@ export const HomeHub: React.FC<HomeHubProps> = ({
   const [showTournamentModal, setShowTournamentModal] = useState(false);
   const [modalTier, setModalTier] = useState<'copa_boteco' | 'copa_campeoes'>('copa_boteco');
   const [profileSubTab, setProfileSubTab] = useState<'missoes' | 'stats' | 'ajustes'>('missoes');
+  const [torneioSubTab, setTorneioSubTab] = useState<'chaves' | 'ranking'>('chaves');
 
   useEffect(() => {
     if (openCreatorPanelTrigger > 0) {
@@ -293,15 +305,28 @@ export const HomeHub: React.FC<HomeHubProps> = ({
 
         {activeTab === 'jogar' && (
           <div className="space-y-5 pb-24">
-            {/* XP Rank Progress */}
+            {/* XP Rank Progress + Quick Ranking Shortcut */}
             <section className="p-4 rounded-2xl bg-[#181b20] border border-white/10">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-stone-200">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-stone-200 truncate">
                   Patente: <strong className="text-amber-400">{displayedRank}</strong>
                 </span>
-                <span className="font-mono-tab text-stone-400">
-                  {rank.next ? `Próxima: ${rank.next.minXp} XP` : 'Patente Máxima'}
-                </span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <span className="font-mono-tab text-stone-400">
+                    {rank.next ? `Próxima: ${rank.next.minXp} XP` : 'Patente Máxima'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTorneioSubTab('ranking');
+                      onChangeTab('torneios');
+                    }}
+                    className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-300 text-[11px] font-bold flex items-center gap-1"
+                  >
+                    <Trophy className="w-3 h-3" />
+                    <span>Ranking</span>
+                  </button>
+                </div>
               </div>
               <div className="mt-2 h-2 rounded-full bg-black/50 overflow-hidden">
                 <div
@@ -310,6 +335,13 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                 />
               </div>
             </section>
+
+            {/* Daily Check-in 7-Day Streak */}
+            <DailyCheckInCard
+              profile={profile}
+              onClaimCheckIn={onClaimCheckIn}
+              onOpenAuth={onOpenAuth}
+            />
 
             {/* Direct 1-click Download / Install Banner (auto-hidden when installed) */}
             <PWAInstallBannerCard compact />
@@ -394,26 +426,62 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-4 pt-1 border-t border-white/10">
-                <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
-                  <input
-                    type="checkbox"
-                    checked={rules.noTruco}
-                    onChange={(e) => onChangeRules({ noTruco: e.target.checked })}
-                    className="w-4 h-4 accent-emerald-500"
-                  />
-                  <span>Modo "Sem Truco"</span>
-                </label>
+              <div>
+                <div className="text-xs font-semibold text-stone-400 mb-1.5">Disputa</div>
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-black/40">
+                  {(
+                    [
+                      { id: 'single', label: 'Partida Única (12 pts)' },
+                      { id: 'best_of_3', label: 'Melhor de 3 (Queda)' },
+                    ] as { id: SeriesMode; label: string }[]
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onChangeRules({ seriesMode: s.id })}
+                      className={`min-h-[40px] rounded-lg text-xs font-bold transition ${
+                        (rules.seriesMode || 'single') === s.id
+                          ? 'bg-amber-500 text-stone-950'
+                          : 'text-stone-300 hover:text-white'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
-                  <input
-                    type="checkbox"
-                    checked={rules.autoMaoDeFerro}
-                    onChange={(e) => onChangeRules({ autoMaoDeFerro: e.target.checked })}
-                    className="w-4 h-4 accent-emerald-500"
-                  />
-                  <span>Mão de Ferro Automático</span>
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-white/10">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
+                    <input
+                      type="checkbox"
+                      checked={rules.noTruco}
+                      onChange={(e) => onChangeRules({ noTruco: e.target.checked })}
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                    <span>Modo "Sem Truco"</span>
+                  </label>
+
+                  <label className="flex items-center gap-2 text-xs text-stone-300 cursor-pointer min-h-[36px]">
+                    <input
+                      type="checkbox"
+                      checked={rules.autoMaoDeFerro}
+                      onChange={(e) => onChangeRules({ autoMaoDeFerro: e.target.checked })}
+                      className="w-4 h-4 accent-emerald-500"
+                    />
+                    <span>Mão de Ferro Automático</span>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onOpenTutorial}
+                  className="min-h-[36px] px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/35 text-emerald-300 text-xs font-bold flex items-center gap-1.5"
+                >
+                  <GraduationCap className="w-4 h-4" />
+                  <span>Tutorial 30s</span>
+                </button>
               </div>
             </section>
 
@@ -709,6 +777,16 @@ export const HomeHub: React.FC<HomeHubProps> = ({
                       >
                         Entrar
                       </button>
+                      <button
+                        type="button"
+                        disabled={!roomCodeInput.trim()}
+                        title="Assistir como espectador"
+                        aria-label="Assistir como espectador"
+                        onClick={() => onSpectateOnlineRoom(roomCodeInput.trim())}
+                        className="min-h-[44px] min-w-[44px] rounded-xl bg-white/10 hover:bg-white/15 disabled:opacity-40 text-amber-300 flex items-center justify-center"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                 )}
@@ -725,19 +803,57 @@ export const HomeHub: React.FC<HomeHubProps> = ({
         )}
 
         {activeTab === 'torneios' && (
-          <OnlineTournamentView
-            tournaments={onlineTournaments}
-            playerId={playerId}
-            playerName={profile.settings.nickname}
-            playerAvatar={profile.settings.avatarId}
-            exclusiveRanks={profile.exclusiveRanks}
-            activeExclusiveRank={profile.activeExclusiveRank}
-            onSelectExclusiveRank={onSelectExclusiveRank}
-            onCreateTournament={onCreateOnlineTournament}
-            onJoinTournament={onJoinOnlineTournament}
-            onStartTournament={onStartOnlineTournament}
-            onJoinMatchRoom={onJoinOnlineRoom}
-          />
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#181b20] border border-white/10">
+              <button
+                type="button"
+                onClick={() => setTorneioSubTab('chaves')}
+                className={`min-h-[42px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 ${
+                  torneioSubTab === 'chaves'
+                    ? 'bg-emerald-500 text-stone-950'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <Crown className="w-4 h-4" />
+                <span>Torneios Online</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTorneioSubTab('ranking')}
+                className={`min-h-[42px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 ${
+                  torneioSubTab === 'ranking'
+                    ? 'bg-amber-500 text-stone-950'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <Trophy className="w-4 h-4" />
+                <span>Ranking</span>
+              </button>
+            </div>
+
+            {torneioSubTab === 'chaves' ? (
+              <OnlineTournamentView
+                tournaments={onlineTournaments}
+                playerId={playerId}
+                playerName={profile.settings.nickname}
+                playerAvatar={profile.settings.avatarId}
+                exclusiveRanks={profile.exclusiveRanks}
+                activeExclusiveRank={profile.activeExclusiveRank}
+                onSelectExclusiveRank={onSelectExclusiveRank}
+                onCreateTournament={onCreateOnlineTournament}
+                onJoinTournament={onJoinOnlineTournament}
+                onStartTournament={onStartOnlineTournament}
+                onJoinMatchRoom={onJoinOnlineRoom}
+                onSpectateMatchRoom={onSpectateOnlineRoom}
+              />
+            ) : (
+              <LeaderboardView
+                profile={profile}
+                playerId={playerId}
+                friends={friends}
+              />
+            )}
+          </div>
         )}
 
         {activeTab === 'loja' && (

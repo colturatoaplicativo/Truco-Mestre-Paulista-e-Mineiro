@@ -23,6 +23,7 @@ import {
   UserProfileState,
 } from './types/truco.ts';
 import {
+  advanceSeriesNextGame,
   applyCallTruco,
   applyMaoEspecialDecision,
   applyPlayCard,
@@ -37,7 +38,9 @@ import {
   createEmptyProStats,
   createEmptyStats,
   createGuestProfile,
+  getDailyCheckInStatus,
   getRankForXp,
+  getTodayDateKey,
   isCreatorEmail,
   isProAccount,
   SHARE_REWARD_COINS,
@@ -67,12 +70,13 @@ import { LobbyView } from './components/LobbyView.tsx';
 import { AuthModal, RulesModal } from './components/ModalsAndTabs.tsx';
 import { ProUpgradeModal } from './components/ProUpgradeModal.tsx';
 import { TrucoImpactOverlay } from './components/TrucoImpactOverlay.tsx';
+import { InteractiveTutorialModal } from './components/InteractiveTutorialModal.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 
 function getSpeedDelayMs(speed: PlayerSettings['animSpeed']): number {
-  if (speed === 'turbo') return 350;
-  if (speed === 'rapida') return 600;
-  return 950;
+  if (speed === 'turbo') return 600;
+  if (speed === 'rapida') return 1100;
+  return 1650;
 }
 
 function getOrCreateDevicePlayerId(): string {
@@ -101,6 +105,7 @@ export default function App() {
     noTruco: false,
     autoMaoDeFerro: true,
     difficulty: 'experiente',
+    seriesMode: 'single',
   });
 
   const [localMatch, setLocalMatch] = useState<MatchState | null>(null);
@@ -113,6 +118,7 @@ export default function App() {
   const [roomError, setRoomError] = useState('');
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
+  const [showTutorialModal, setShowTutorialModal] = useState(false);
   const [showProModal, setShowProModal] = useState(false);
   const [roomPasswordPrompt, setRoomPasswordPrompt] = useState<{
     roomCode: string;
@@ -415,7 +421,7 @@ export default function App() {
     }
 
     if (localMatch.phase === 'hand_over') {
-      const delay = getSpeedDelayMs(profile.settings.animSpeed) + 1000;
+      const delay = getSpeedDelayMs(profile.settings.animSpeed) + 1600;
       const t = window.setTimeout(() => {
         setLocalMatch((prev) => (prev && prev.phase === 'hand_over' ? dealNewHandState(prev) : prev));
       }, delay);
@@ -448,7 +454,18 @@ export default function App() {
 
     if (botSeat === null) return;
     const seatIdx = botSeat;
-    const delay = getSpeedDelayMs(profile.settings.animSpeed);
+    const trickJustFinished =
+      localMatch.phase === 'playing' &&
+      localMatch.trickCards.length === 0 &&
+      (localMatch.lastTrickCards?.length || 0) > 0;
+    const extraTrickPause = trickJustFinished
+      ? profile.settings.animSpeed === 'turbo'
+        ? 300
+        : profile.settings.animSpeed === 'rapida'
+        ? 600
+        : 950
+      : 0;
+    const delay = getSpeedDelayMs(profile.settings.animSpeed) + extraTrickPause;
 
     const timer = window.setTimeout(() => {
       setLocalMatch((prev) => {
@@ -483,8 +500,11 @@ export default function App() {
   useEffect(() => {
     if (!activeMatch || activeMatch.phase !== 'match_over') return;
     if (activeMatch.mode === 'pass_and_play') return;
-    if (recordedMatchIdsRef.current.has(activeMatch.matchId)) return;
-    recordedMatchIdsRef.current.add(activeMatch.matchId);
+    // Spectators do not record match stats/coins
+    if (!activeMatch.seats.some((s) => s.playerId === effectivePlayerId)) return;
+    const recordKey = `${activeMatch.matchId}_g${activeMatch.series?.gameNumber || 1}`;
+    if (recordedMatchIdsRef.current.has(recordKey)) return;
+    recordedMatchIdsRef.current.add(recordKey);
 
     const mySeat =
       activeMatch.seats.find((s) => s.playerId === effectivePlayerId) || activeMatch.seats[0];
@@ -608,7 +628,7 @@ export default function App() {
         missions: nextMissions,
       };
     });
-  }, [activeMatch?.matchId, activeMatch?.phase, effectivePlayerId, updateProfileAndSave]);
+  }, [activeMatch?.matchId, activeMatch?.phase, activeMatch?.series?.gameNumber, effectivePlayerId, updateProfileAndSave]);
 
   const buildBotSeats = (
     modeRules: MatchRulesConfig,
@@ -1137,6 +1157,47 @@ export default function App() {
     return true;
   };
 
+  const handleClaimCheckIn = (): { coins: number; xp: number; day: number } | null => {
+    const status = getDailyCheckInStatus(profileRef.current);
+    if (status.claimedToday) return null;
+    const reward = status.nextReward;
+    const todayKey = getTodayDateKey();
+    soundEngine.playCoinPurchase();
+    updateProfileAndSave((prev) => {
+      const cur = getDailyCheckInStatus(prev);
+      if (cur.claimedToday) return prev;
+      return {
+        ...prev,
+        coins: prev.coins + cur.nextReward.coins,
+        xp: prev.xp + cur.nextReward.xp,
+        dailyCheckInStreak: cur.nextDayIndex,
+        lastCheckInDate: todayKey,
+      };
+    });
+    return { coins: reward.coins, xp: reward.xp, day: status.nextDayIndex };
+  };
+
+  const handleNextSeriesGame = () => {
+    if (onlineMatch && onlineLobby) {
+      multiplayerClient.nextSeriesGame(onlineLobby.roomCode);
+    } else if (localMatch) {
+      setLocalMatch((prev) => (prev ? advanceSeriesNextGame(prev) : prev));
+    }
+  };
+
+  const handleSpectateOnlineRoom = (code: string) => {
+    setRoomError('');
+    multiplayerClient.joinRoom({
+      roomCode: code,
+      playerId: effectivePlayerId,
+      name: profile.settings.nickname,
+      avatarId: profile.settings.avatarId,
+      isCreator,
+      isPro,
+      spectator: true,
+    });
+  };
+
   const handleCreatorTriggerImpact = () => {
     if (!isCreator) return;
     soundEngine.unlock();
@@ -1385,6 +1446,7 @@ export default function App() {
                 else startBotsMatch(localMatch.mode);
               }
             }}
+            onNextSeriesGame={handleNextSeriesGame}
             onExitMatch={handleExitMatch}
             tournamentStageLabel={tournamentLabel}
             onAdvanceTournament={
@@ -1473,9 +1535,12 @@ export default function App() {
                 isPro,
               });
             }}
+            onSpectateOnlineRoom={handleSpectateOnlineRoom}
             onOpenAuth={() => setShowAuthModal(true)}
             onOpenRules={() => setShowRulesModal(true)}
+            onOpenTutorial={() => setShowTutorialModal(true)}
             onOpenProModal={() => setShowProModal(true)}
+            onClaimCheckIn={handleClaimCheckIn}
             onUpdateSettings={(patch) =>
               updateProfileAndSave((p) => ({
                 ...p,
@@ -1624,6 +1689,12 @@ export default function App() {
         />
 
         <RulesModal open={showRulesModal} onClose={() => setShowRulesModal(false)} />
+
+        <InteractiveTutorialModal
+          open={showTutorialModal}
+          onClose={() => setShowTutorialModal(false)}
+          onFinishStartMatch={() => startBotsMatch('bots')}
+        />
 
         <ProUpgradeModal
           open={showProModal}

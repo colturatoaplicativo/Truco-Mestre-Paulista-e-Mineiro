@@ -13,6 +13,7 @@ import {
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from './firebaseClient.ts';
 import {
+  LeaderboardEntry,
   ProPendingRequestItem,
   ProRegistrationSnapshot,
   UserProfileState,
@@ -336,6 +337,9 @@ async function loadFromFirestore(user: User, fallbackGuest: UserProfileState): P
         SHARE_REWARD_MAX_COUNT,
         Math.max(0, Number(priv.settings?.shareRewardsClaimed || 0))
       ),
+      dailyCheckInStreak: Math.max(0, Math.min(7, Number(priv.settings?.dailyCheckInStreak || 0))),
+      lastCheckInDate:
+        typeof priv.settings?.lastCheckInDate === 'string' ? priv.settings.lastCheckInDate : null,
     };
     const unlocks = computeUnlocksForProfile(loaded);
     loaded.unlockedThemes = unlocks.unlockedThemes;
@@ -447,6 +451,8 @@ async function saveToFirestore(profile: UserProfileState, isNew = false): Promis
           SHARE_REWARD_MAX_COUNT,
           Math.max(0, profile.shareRewardsClaimed || 0)
         ),
+        dailyCheckInStreak: Math.max(0, Math.min(7, Number(profile.dailyCheckInStreak || 0))),
+        lastCheckInDate: profile.lastCheckInDate || null,
       },
       unlockedThemes: profile.unlockedThemes.slice(0, 10),
       unlockedBacks: profile.unlockedBacks.slice(0, 10),
@@ -890,3 +896,15 @@ export async function creatorListProRequests(): Promise<ProPendingRequestItem[]>
   const data = await res.json();
   return Array.isArray(data.requests) ? data.requests : [];
 }
+
+export async function fetchLeaderboard(): Promise<LeaderboardEntry[]> {
+  try {
+    const res = await fetch('/api/leaderboard');
+    if (!res.ok) return [];
+    const data = (await res.json()) as { entries?: LeaderboardEntry[] };
+    return Array.isArray(data.entries) ? data.entries : [];
+  } catch {
+    return [];
+  }
+}
+

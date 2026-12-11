@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -57,6 +57,7 @@ interface TrucoTableProps {
   onSendSecretSignal: (seatIndex: number, signal: SecretSignalType) => void;
   onSendReaction: (seatIndex: number, reaction: { id: string; emoji: string; label: string }) => void;
   onRematch: () => void;
+  onNextSeriesGame?: () => void;
   onExitMatch: () => void;
   tournamentStageLabel?: string;
   onAdvanceTournament?: () => void;
@@ -117,12 +118,14 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   onSendSecretSignal,
   onSendReaction,
   onRematch,
+  onNextSeriesGame,
   onExitMatch,
   tournamentStageLabel,
   onAdvanceTournament,
 }) => {
   const [coverNextCard, setCoverNextCard] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showLastTrick, setShowLastTrick] = useState(false);
   const [showPhrases, setShowPhrases] = useState(false);
   const [showSignals, setShowSignals] = useState(false);
   const [showReactions, setShowReactions] = useState(false);
@@ -156,6 +159,8 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   }, [match, viewerPlayerId]);
 
   const bottomSeat = match.seats[bottomSeatIndex];
+  const isSpectator =
+    match.mode !== 'pass_and_play' && !match.seats.some((s) => s.playerId === viewerPlayerId);
   const myTeam: 0 | 1 = bottomSeat?.team ?? 0;
   const oppTeam: 0 | 1 = myTeam === 0 ? 1 : 0;
   const isPassAndPlay = match.mode === 'pass_and_play';
@@ -163,6 +168,14 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   const displayScores: [number, number] = isPassAndPlay
     ? match.scores
     : [match.scores[myTeam], match.scores[oppTeam]];
+  const displaySeriesWins: [number, number] | null = match.series
+    ? isPassAndPlay
+      ? match.series.wins
+      : [match.series.wins[myTeam], match.series.wins[oppTeam]]
+    : null;
+  const seriesOver =
+    !match.series ||
+    (match.winnerTeam !== null && match.series.wins[match.winnerTeam] >= match.series.targetWins);
   const leftTeamLabel = isPassAndPlay
     ? isDoubles
       ? 'Dupla A'
@@ -187,8 +200,9 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
         : 1
       : null;
 
-  // Reset cover card when trick changes back to 0 or turn changes
+  // Reset cover card & last-trick preview when trick changes back to 0 or turn changes
   useEffect(() => {
+    setShowLastTrick(false);
     if (match.currentTrickIndex === 0 || match.isMaoDeFerro) {
       setCoverNextCard(false);
     }
@@ -289,18 +303,35 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
   const leftSeat = totalSeats === 4 ? match.seats[(bottomSeatIndex + 1) % 4] : null;
   const rightSeat = totalSeats === 4 ? match.seats[(bottomSeatIndex + 3) % 4] : null;
 
-  const isMyTurnToPlay = match.phase === 'playing' && match.turnSeat === bottomSeatIndex;
+  const isMyTurnToPlay =
+    !isSpectator && match.phase === 'playing' && match.turnSeat === bottomSeatIndex;
+  const prevIsMyTurnRef = useRef(false);
+
+  useEffect(() => {
+    const canNotify =
+      !isSpectator &&
+      isMyTurnToPlay &&
+      (match.mode !== 'pass_and_play' || match.passAndPlayRevealSeat === null);
+    if (canNotify && !prevIsMyTurnRef.current) {
+      soundEngine.playTurnNotify();
+    }
+    prevIsMyTurnRef.current = canNotify;
+  }, [isSpectator, isMyTurnToPlay, match.mode, match.passAndPlayRevealSeat, match.handNumber, match.currentTrickIndex]);
+
   const canCover = isMyTurnToPlay && match.currentTrickIndex >= 1 && !match.isMaoDeFerro;
-  const canTruco = canSeatCallTruco(match, bottomSeatIndex);
+  const canTruco = !isSpectator && canSeatCallTruco(match, bottomSeatIndex);
   const nextTrucoVal = getNextTrucoValue(match.handStake, match.rules.modality);
 
   const isRespondingTruco =
-    match.phase === 'truco_pending' && match.pendingTruco?.respondingTeam === myTeam;
+    !isSpectator &&
+    match.phase === 'truco_pending' &&
+    match.pendingTruco?.respondingTeam === myTeam;
   const raiseValFromPending = match.pendingTruco
     ? getNextTrucoValue(match.pendingTruco.proposedStake, match.rules.modality)
     : null;
 
   const isMaoEspecialForMe =
+    !isSpectator &&
     match.phase === 'mao_especial_decision' &&
     match.maoEspecialTeam === myTeam &&
     match.maoEspecialDecisions[bottomSeatIndex] === null;
@@ -433,12 +464,36 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   : match.mode === 'online_room' || match.mode === 'online_matchmaking'
                   ? 'Mesa Online'
                   : 'Contra Robôs')}
+              {isSpectator ? ' · Espectador' : ''}
             </div>
-            {turnSecondsLeft !== null && match.phase !== 'match_over' && (
-              <div className="font-mono-tab text-[11px] text-amber-300">
-                Tempo: {turnSecondsLeft}s
+            {(match.series && displaySeriesWins) ||
+            (turnSecondsLeft !== null && match.phase !== 'match_over') ||
+            (match.spectatorsCount || 0) > 0 ? (
+              <div className="flex items-center justify-center gap-1.5 text-[11px] flex-wrap">
+                {match.series && displaySeriesWins && (
+                  <span className="font-mono-tab font-bold text-emerald-300">
+                    Queda {match.series.gameNumber}/3 ({displaySeriesWins[0]}×{displaySeriesWins[1]})
+                  </span>
+                )}
+                {turnSecondsLeft !== null && match.phase !== 'match_over' && (
+                  <span
+                    className={`font-mono-tab ${
+                      turnSecondsLeft <= 5
+                        ? 'text-rose-400 font-extrabold animate-pulse'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {match.series ? '· ' : ''}
+                    {turnSecondsLeft}s
+                  </span>
+                )}
+                {(match.spectatorsCount || 0) > 0 && (
+                  <span className="font-mono-tab text-stone-400">
+                    · {match.spectatorsCount} assistindo
+                  </span>
+                )}
               </div>
-            )}
+            ) : null}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -489,8 +544,8 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
               className={`flex items-center gap-2 px-3 py-1 rounded-xl border transition-all ${
                 match.turnSeat === topSeat.seatIndex && match.phase === 'playing'
                   ? topSeat.team === myTeam
-                    ? 'bg-emerald-950/90 border-amber-400 ring-1 ring-amber-400/50'
-                    : 'bg-rose-950/85 border-amber-400 ring-1 ring-amber-400/50'
+                    ? 'bg-emerald-950/95 border-amber-400 ring-2 ring-amber-400/60 shadow-lg shadow-amber-500/20'
+                    : 'bg-rose-950/95 border-amber-400 ring-2 ring-amber-400/60 shadow-lg shadow-amber-500/20'
                   : topSeat.team === myTeam
                   ? 'bg-emerald-950/45 border-emerald-500/35'
                   : 'bg-black/55 border-white/10'
@@ -506,15 +561,28 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   {!topSeat.isCreator && topSeat.isPro && <ProBadge compact />}
                 </div>
                 <span
-                  className={`text-[10px] font-bold ${
-                    topSeat.team === myTeam ? 'text-emerald-300' : 'text-rose-300'
+                  className={`text-[10px] font-bold flex items-center gap-1 ${
+                    match.turnSeat === topSeat.seatIndex && match.phase === 'playing'
+                      ? 'text-amber-300'
+                      : topSeat.team === myTeam
+                      ? 'text-emerald-300'
+                      : 'text-rose-300'
                   }`}
                 >
-                  {isDoubles
-                    ? topSeat.team === myTeam
-                      ? 'Parceiro · Sua Dupla'
-                      : 'Dupla Rival'
-                    : 'Adversário'}
+                  {match.turnSeat === topSeat.seatIndex && match.phase === 'playing' ? (
+                    <>
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                      <span>Jogando agora</span>
+                    </>
+                  ) : isDoubles ? (
+                    topSeat.team === myTeam ? (
+                      'Parceiro · Sua Dupla'
+                    ) : (
+                      'Dupla Rival'
+                    )
+                  ) : (
+                    'Adversário'
+                  )}
                 </span>
               </div>
               <span className="font-mono-tab text-[11px] text-stone-300">
@@ -548,7 +616,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
               <div
                 className={`px-2 py-1.5 rounded-xl border text-center w-full transition-all ${
                   match.turnSeat === leftSeat.seatIndex && match.phase === 'playing'
-                    ? 'bg-rose-950/90 border-amber-400 ring-1 ring-amber-400/50'
+                    ? 'bg-rose-950/95 border-amber-400 ring-2 ring-amber-400/60 shadow-lg shadow-amber-500/20'
                     : 'bg-black/55 border-rose-500/25'
                 }`}
               >
@@ -556,7 +624,14 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                 <div className="text-[11px] font-semibold truncate text-stone-100">
                   {leftSeat.name}
                 </div>
-                <div className="text-[9px] font-bold text-rose-300">Dupla Rival</div>
+                {match.turnSeat === leftSeat.seatIndex && match.phase === 'playing' ? (
+                  <div className="text-[9px] font-bold text-amber-300 flex items-center justify-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    <span>Jogando</span>
+                  </div>
+                ) : (
+                  <div className="text-[9px] font-bold text-rose-300">Dupla Rival</div>
+                )}
                 {leftSeat.isCreator && (
                   <div className="my-0.5 flex justify-center">
                     <CreatorBadge compact />
@@ -607,12 +682,18 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                 <div className="font-display text-sm font-extrabold tracking-tight">
                   {match.lastBanner.title}
                 </div>
-                <div className="text-[11px] opacity-90">{match.lastBanner.subtitle}</div>
+                <div className="text-[11px] opacity-90">
+                  {match.lastBanner.type === 'mao_especial' &&
+                  match.lastBanner.team !== undefined &&
+                  !isPassAndPlay
+                    ? `${match.lastBanner.team === myTeam ? 'Sua equipe' : 'Adversário'} decide se joga ou corre`
+                    : match.lastBanner.subtitle}
+                </div>
               </div>
             )}
 
-            {/* Trick indicators + Vira */}
-            <div className="flex items-center gap-3 flex-wrap justify-center">
+            {/* Trick indicators + Vira + Last Trick Quick View */}
+            <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-center">
               <div className="flex items-center gap-1.5 bg-black/50 px-2.5 py-1 rounded-xl border border-white/10">
                 {[0, 1, 2].map((idx) => {
                   const res = match.trickWinners[idx];
@@ -652,6 +733,21 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                 })}
               </div>
 
+              {match.trickCards.length > 0 && (match.lastTrickCards?.length || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowLastTrick((v) => !v)}
+                  className={`px-2.5 h-8 rounded-xl border text-[11px] font-semibold flex items-center gap-1 transition-colors ${
+                    showLastTrick
+                      ? 'bg-amber-500 text-stone-950 border-amber-300'
+                      : 'bg-black/55 border-white/15 text-stone-200 hover:bg-black/75'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span>Última vaza</span>
+                </button>
+              )}
+
               {match.rules.modality === 'paulista' && match.vira && (
                 <div className="flex items-center gap-1.5 bg-black/55 px-2 py-1 rounded-xl border border-amber-400/30">
                   <span className="text-[10px] font-semibold text-amber-300">Vira</span>
@@ -664,6 +760,49 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                 </div>
               )}
             </div>
+
+            {showLastTrick && match.lastTrickCards && match.lastTrickCards.length > 0 && (
+              <div className="px-3 py-2 rounded-2xl bg-[#181b20]/95 border border-amber-400/40 shadow-xl flex flex-col items-center gap-1.5">
+                <div className="flex items-center justify-between w-full gap-3 text-[10px] font-bold text-amber-300">
+                  <span>
+                    Vaza anterior (
+                    {match.lastTrickWinner === 'tie'
+                      ? 'Cangada'
+                      : match.lastTrickWinner === myTeam
+                      ? 'Nossa'
+                      : 'Deles'}
+                    )
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowLastTrick(false)}
+                    className="text-stone-400 hover:text-white"
+                  >
+                    Fechar
+                  </button>
+                </div>
+                <div className="flex items-center justify-center gap-2 flex-wrap">
+                  {match.lastTrickCards.map((play) => {
+                    const playSeat = match.seats[play.seatIndex];
+                    return (
+                      <div key={`prev_${play.seatIndex}_${play.card.id}`} className="flex flex-col items-center gap-0.5">
+                        <PlayingCard
+                          card={play.card}
+                          faceDown={play.faceDown}
+                          modality={match.rules.modality}
+                          vira={match.vira}
+                          cardBack={settings.cardBack}
+                          size="sm"
+                        />
+                        <span className="text-[9px] text-stone-300 max-w-[56px] truncate">
+                          {playSeat?.name}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Played Cards on Table */}
             {(() => {
@@ -728,17 +867,65 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   {showingFinished && match.phase === 'playing' && (
                     <div className="text-[11px] font-semibold text-amber-200 bg-black/55 px-2.5 py-0.5 rounded-lg border border-white/10">
                       {match.lastTrickWinner === 'tie'
-                        ? 'Vaza cangada · '
+                        ? 'Vaza cangada!'
                         : match.lastTrickWinner === myTeam
                         ? isDoubles
-                          ? 'Vaza da Sua Dupla · '
-                          : 'Você levou a vaza · '
+                          ? 'Vaza da Sua Dupla!'
+                          : 'Você levou a vaza!'
                         : isDoubles
-                        ? 'Vaza da Dupla Rival · '
-                        : 'Rival levou a vaza · '}
-                      {activeTurnSeat ? `Vez de ${activeTurnSeat.name}` : ''}
+                        ? 'Vaza da Dupla Rival!'
+                        : 'Rival levou a vaza!'}
                     </div>
                   )}
+
+                  {/* Active Player Turn Signal (always visible while playing) */}
+                  {match.phase === 'playing' && activeTurnSeat && (
+                    <div
+                      className={`px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1.5 shadow-md ${
+                        isMyTurnToPlay
+                          ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200'
+                          : activeTurnSeat.team === myTeam
+                          ? 'bg-emerald-950/75 border-emerald-500/40 text-emerald-200'
+                          : 'bg-black/65 border-amber-400/45 text-amber-200'
+                      }`}
+                    >
+                      <span
+                        className={`w-2 h-2 rounded-full animate-pulse ${
+                          isMyTurnToPlay ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      <span>
+                        {isMyTurnToPlay
+                          ? 'Sua vez de jogar!'
+                          : `Jogando: ${getAvatarEmoji(activeTurnSeat.avatarId)} ${activeTurnSeat.name}${
+                              isDoubles
+                                ? activeTurnSeat.team === myTeam
+                                  ? ' (Sua Dupla)'
+                                  : ' (Dupla Rival)'
+                                : ''
+                            }`}
+                      </span>
+                    </div>
+                  )}
+
+                  {match.phase === 'truco_pending' && match.pendingTruco && (
+                    <div className="px-3 py-1 rounded-xl border border-amber-400/60 bg-amber-500/20 text-amber-200 text-xs font-bold flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-amber-400" />
+                      <span>
+                        {isRespondingTruco
+                          ? 'Responda ao Truco!'
+                          : 'Aguardando resposta do Truco...'}
+                      </span>
+                    </div>
+                  )}
+
+                  {match.phase === 'mao_especial_decision' &&
+                    match.maoEspecialTeam === myTeam &&
+                    match.maoEspecialDecisions[bottomSeatIndex] === 'play' && (
+                      <div className="px-3 py-1 rounded-xl border border-emerald-400/50 bg-emerald-950/75 text-emerald-200 text-xs font-bold">
+                        Você aceitou jogar — aguardando seu parceiro decidir...
+                      </div>
+                    )}
                 </div>
               );
             })()}
@@ -750,7 +937,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
               <div
                 className={`px-2 py-1.5 rounded-xl border text-center w-full transition-all ${
                   match.turnSeat === rightSeat.seatIndex && match.phase === 'playing'
-                    ? 'bg-rose-950/90 border-amber-400 ring-1 ring-amber-400/50'
+                    ? 'bg-rose-950/95 border-amber-400 ring-2 ring-amber-400/60 shadow-lg shadow-amber-500/20'
                     : 'bg-black/55 border-rose-500/25'
                 }`}
               >
@@ -758,7 +945,14 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                 <div className="text-[11px] font-semibold truncate text-stone-100">
                   {rightSeat.name}
                 </div>
-                <div className="text-[9px] font-bold text-rose-300">Dupla Rival</div>
+                {match.turnSeat === rightSeat.seatIndex && match.phase === 'playing' ? (
+                  <div className="text-[9px] font-bold text-amber-300 flex items-center justify-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    <span>Jogando</span>
+                  </div>
+                ) : (
+                  <div className="text-[9px] font-bold text-rose-300">Dupla Rival</div>
+                )}
                 {rightSeat.isCreator && (
                   <div className="my-0.5 flex justify-center">
                     <CreatorBadge compact />
@@ -834,284 +1028,352 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
 
       {/* Bottom Hand & Ergonomic Controls (respects Left/Right handed!) */}
       <footer className="relative z-20 pb-safe px-3 pt-1 max-w-2xl w-full mx-auto flex flex-col gap-2">
-        {/* Action Controls Row */}
-        <div
-          className={`flex items-center justify-between gap-2 ${
-            settings.leftHanded ? 'flex-row-reverse' : 'flex-row'
-          }`}
-        >
-          {/* Secondary utility buttons */}
-          <div className="flex items-center gap-1.5">
-            {canCover && (
-              <button
-                type="button"
-                onClick={() => setCoverNextCard((v) => !v)}
-                className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
-                  coverNextCard
-                    ? 'bg-amber-500 text-stone-950 border-amber-300'
-                    : 'bg-black/60 text-stone-200 border-white/15'
-                }`}
-              >
-                {coverNextCard ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                <span>Cobrir</span>
-              </button>
-            )}
-
-            {match.rules.format === '2v2' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowSignals((v) => !v);
-                  setShowPhrases(false);
-                }}
-                className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-emerald-300 text-xs font-semibold flex items-center gap-1"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Sinais</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowPhrases((v) => !v);
-                setShowSignals(false);
-                setShowReactions(false);
-              }}
-              className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-stone-200 text-xs font-semibold flex items-center gap-1"
-            >
-              <MessageSquare className="w-4 h-4" />
-              <span>{cooldownLeft > 0 ? `${cooldownLeft}s` : 'Frase'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setShowReactions((v) => !v);
-                setShowPhrases(false);
-                setShowSignals(false);
-              }}
-              className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-amber-300 text-xs font-semibold flex items-center gap-1"
-            >
-              <Smile className="w-4 h-4" />
-              <span>Reagir</span>
-            </button>
-
-            {settings.smartHintEnabled && isMyTurnToPlay && (
-              <button
-                type="button"
-                onClick={() => setShowHintBox((v) => !v)}
-                aria-label="Dica inteligente"
-                className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center ${
-                  showHintBox
-                    ? 'bg-amber-400 text-stone-950 border-amber-200'
-                    : 'bg-black/60 text-amber-300 border-white/15'
-                }`}
-              >
-                <Lightbulb className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          {/* Primary Truco CTA */}
-          <div>
-            {canTruco && nextTrucoVal && (
-              <button
-                type="button"
-                onClick={() => onCallTruco(bottomSeatIndex)}
-                className="min-h-[44px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-stone-950 font-display font-extrabold text-sm tracking-wide shadow-lg shadow-amber-500/25 whitespace-nowrap"
-              >
-                {getTrucoCallLabel(nextTrucoVal, match.rules.modality)}
-              </button>
-            )}
-            {isMyTurnToPlay && !canTruco && (
-              <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-bold whitespace-nowrap">
-                Sua vez!
+        {isSpectator ? (
+          <div className="p-3 rounded-2xl bg-[#181b20]/90 border border-white/15 flex items-center justify-between gap-3 mb-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-lg">{getAvatarEmoji(bottomSeat?.avatarId || 'zap_clubs')}</span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-white truncate">
+                  {bottomSeat?.name} · {bottomSeat?.cardsCount || 0} cartas
+                </div>
+                <div className="text-[11px] text-amber-300 flex items-center gap-1">
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Modo Espectador · Assistindo ao vivo</span>
+                </div>
               </div>
-            )}
-          </div>
-        </div>
-
-        {/* Quick Phrases Popover */}
-        {showPhrases && (
-          <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-white/15 space-y-2 shadow-2xl">
-            <div className="grid grid-cols-2 gap-1.5">
-              {QUICK_PHRASES.map((phrase) => (
-                <button
-                  key={phrase}
-                  type="button"
-                  disabled={cooldownLeft > 0}
-                  onClick={() => handleSendPhrase(phrase)}
-                  className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-stone-100 text-left disabled:opacity-40"
-                >
-                  {phrase}
-                </button>
-              ))}
             </div>
-            <div className="pt-1.5 border-t border-white/10">
-              <div className="text-[10px] font-bold text-amber-300 uppercase tracking-wider mb-1">
-                Frases Exclusivas ⚡ PRO
-              </div>
-              <div className="grid grid-cols-1 gap-1.5">
-                {PRO_QUICK_PHRASES.map((phrase) => (
+            <button
+              type="button"
+              onClick={onExitMatch}
+              className="min-h-[42px] px-3.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-stone-100 shrink-0"
+            >
+              Sair da Mesa
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Truco Response Panel (positioned above the hand so your cards remain 100% visible) */}
+            {isRespondingTruco && match.pendingTruco ? (
+              <div className="w-full rounded-2xl bg-[#181b20]/95 border-2 border-amber-400 p-3 shadow-2xl">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-display text-lg sm:text-xl font-extrabold text-amber-400 leading-tight">
+                      {getTrucoCallLabel(match.pendingTruco.proposedStake, match.rules.modality)}
+                    </div>
+                    <p className="text-xs text-stone-300 truncate">
+                      {match.seats[match.pendingTruco.callerSeat]?.name} pediu{' '}
+                      <strong className="text-white">{match.pendingTruco.proposedStake} tentos</strong>
+                    </p>
+                  </div>
+                  <span className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[10px] font-bold text-amber-300 shrink-0">
+                    Sua resposta
+                  </span>
+                </div>
+                <div className="mt-2.5 grid grid-cols-3 gap-2">
                   <button
-                    key={phrase}
                     type="button"
-                    disabled={isViewerPro && cooldownLeft > 0}
                     onClick={() => {
-                      if (!isViewerPro) {
-                        setShowPhrases(false);
-                        onOpenProModal?.();
-                        return;
-                      }
-                      handleSendPhrase(phrase);
+                      soundEngine.playFold();
+                      onRespondTruco(bottomSeatIndex, 'fold');
                     }}
-                    className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-medium text-left flex items-center justify-between gap-2 ${
-                      isViewerPro
-                        ? 'bg-amber-500/15 border-amber-400/35 text-amber-100 hover:bg-amber-500/25 disabled:opacity-40'
-                        : 'bg-black/45 border-white/10 text-stone-400'
-                    }`}
+                    className="min-h-[44px] rounded-xl bg-rose-900/75 hover:bg-rose-800 border border-rose-500/40 text-rose-100 font-bold text-xs"
                   >
-                    <span>{phrase}</span>
-                    {!isViewerPro && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300 shrink-0">
-                        <Lock className="w-3 h-3" />
-                        <span>PRO</span>
-                      </span>
-                    )}
+                    Correr
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playAccept();
+                      onRespondTruco(bottomSeatIndex, 'accept');
+                    }}
+                    className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm"
+                  >
+                    Aceitar
+                  </button>
+                  {raiseValFromPending ? (
+                    <button
+                      type="button"
+                      onClick={() => onRespondTruco(bottomSeatIndex, 'raise')}
+                      className="min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs"
+                    >
+                      Pedir {raiseValFromPending}!
+                    </button>
+                  ) : (
+                    <div className="min-h-[44px] rounded-xl bg-white/5 text-stone-500 flex items-center justify-center text-xs">
+                      Máximo
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              /* Action Controls Row */
+              <div
+                className={`flex items-center justify-between gap-2 ${
+                  settings.leftHanded ? 'flex-row-reverse' : 'flex-row'
+                }`}
+              >
+                {/* Secondary utility buttons */}
+                <div className="flex items-center gap-1.5">
+                  {canCover && (
+                    <button
+                      type="button"
+                      onClick={() => setCoverNextCard((v) => !v)}
+                      className={`min-h-[44px] px-2.5 rounded-xl border text-xs font-semibold flex items-center gap-1 ${
+                        coverNextCard
+                          ? 'bg-amber-500 text-stone-950 border-amber-300'
+                          : 'bg-black/60 text-stone-200 border-white/15'
+                      }`}
+                    >
+                      {coverNextCard ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      <span>Cobrir</span>
+                    </button>
+                  )}
+
+                  {match.rules.format === '2v2' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSignals((v) => !v);
+                        setShowPhrases(false);
+                      }}
+                      className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-emerald-300 text-xs font-semibold flex items-center gap-1"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>Sinais</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPhrases((v) => !v);
+                      setShowSignals(false);
+                      setShowReactions(false);
+                    }}
+                    className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-stone-200 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>{cooldownLeft > 0 ? `${cooldownLeft}s` : 'Frase'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowReactions((v) => !v);
+                      setShowPhrases(false);
+                      setShowSignals(false);
+                    }}
+                    className="min-h-[44px] px-2.5 rounded-xl bg-black/60 border border-white/15 text-amber-300 text-xs font-semibold flex items-center gap-1"
+                  >
+                    <Smile className="w-4 h-4" />
+                    <span>Reagir</span>
+                  </button>
+
+                  {settings.smartHintEnabled && isMyTurnToPlay && (
+                    <button
+                      type="button"
+                      onClick={() => setShowHintBox((v) => !v)}
+                      aria-label="Dica inteligente"
+                      className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center ${
+                        showHintBox
+                          ? 'bg-amber-400 text-stone-950 border-amber-200'
+                          : 'bg-black/60 text-amber-300 border-white/15'
+                      }`}
+                    >
+                      <Lightbulb className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                {/* Primary Truco CTA */}
+                <div>
+                  {canTruco && nextTrucoVal && (
+                    <button
+                      type="button"
+                      onClick={() => onCallTruco(bottomSeatIndex)}
+                      className="min-h-[44px] px-5 rounded-xl bg-amber-500 hover:bg-amber-400 active:scale-95 text-stone-950 font-display font-extrabold text-sm tracking-wide shadow-lg shadow-amber-500/25 whitespace-nowrap"
+                    >
+                      {getTrucoCallLabel(nextTrucoVal, match.rules.modality)}
+                    </button>
+                  )}
+                  {isMyTurnToPlay && !canTruco && (
+                    <div className="px-3 py-2 rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-bold whitespace-nowrap">
+                      Sua vez!
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Quick Phrases Popover */}
+            {!isRespondingTruco && showPhrases && (
+              <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-white/15 space-y-2 shadow-2xl">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {QUICK_PHRASES.map((phrase) => (
+                    <button
+                      key={phrase}
+                      type="button"
+                      disabled={cooldownLeft > 0}
+                      onClick={() => handleSendPhrase(phrase)}
+                      className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-medium text-stone-100 text-left disabled:opacity-40"
+                    >
+                      {phrase}
+                    </button>
+                  ))}
+                </div>
+                <div className="pt-1.5 border-t border-white/10">
+                  <div className="text-[10px] font-bold text-amber-300 uppercase tracking-wider mb-1">
+                    Frases Exclusivas ⚡ PRO
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {PRO_QUICK_PHRASES.map((phrase) => (
+                      <button
+                        key={phrase}
+                        type="button"
+                        disabled={isViewerPro && cooldownLeft > 0}
+                        onClick={() => {
+                          if (!isViewerPro) {
+                            setShowPhrases(false);
+                            onOpenProModal?.();
+                            return;
+                          }
+                          handleSendPhrase(phrase);
+                        }}
+                        className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-medium text-left flex items-center justify-between gap-2 ${
+                          isViewerPro
+                            ? 'bg-amber-500/15 border-amber-400/35 text-amber-100 hover:bg-amber-500/25 disabled:opacity-40'
+                            : 'bg-black/45 border-white/10 text-stone-400'
+                        }`}
+                      >
+                        <span>{phrase}</span>
+                        {!isViewerPro && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300 shrink-0">
+                            <Lock className="w-3 h-3" />
+                            <span>PRO</span>
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Secret Signals Popover (2v2) */}
+            {!isRespondingTruco && showSignals && (
+              <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-emerald-500/35 shadow-2xl">
+                <div className="text-[11px] text-stone-400 mb-2">
+                  Sinal secreto para {partnerSeat?.name || 'parceiro'} (abuso pode ser descoberto!)
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SECRET_SIGNALS.map((sig) => (
+                    <button
+                      key={sig.id}
+                      type="button"
+                      onClick={() => handleSendSignal(sig.id)}
+                      className="min-h-[42px] px-2 py-1.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-500/30 text-xs font-semibold text-emerald-200"
+                    >
+                      {sig.short}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Animated Table Reactions Popover */}
+            {!isRespondingTruco && showReactions && (
+              <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-amber-400/35 shadow-2xl">
+                <div className="text-[11px] text-stone-400 mb-2">
+                  Reações animadas na mesa (desbloqueie mais na Loja!)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {ANIMATED_REACTIONS.filter((rx) => unlockedReactions.includes(rx.id)).map((rx) => (
+                    <button
+                      key={rx.id}
+                      type="button"
+                      onClick={() => {
+                        onSendReaction(bottomSeatIndex, {
+                          id: rx.id,
+                          emoji: rx.emoji,
+                          label: rx.label,
+                        });
+                        setShowReactions(false);
+                      }}
+                      className="min-h-[42px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs font-bold text-amber-200 flex items-center gap-1.5"
+                    >
+                      <span className="text-base">{rx.emoji}</span>
+                      <span>{rx.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Player's Hand & Turn Prompt */}
+            <div
+              className={`flex flex-col items-center gap-1.5 pb-1 transition-all ${
+                isMyTurnToPlay && coverNextCard
+                  ? 'rounded-2xl px-2.5 pt-2 pb-1.5 bg-amber-950/35 ring-2 ring-amber-400/75 shadow-lg shadow-amber-500/15'
+                  : isMyTurnToPlay
+                  ? 'rounded-2xl px-2.5 pt-2 pb-1.5 bg-emerald-950/35 ring-2 ring-emerald-400/65 shadow-lg shadow-emerald-500/15'
+                  : isRespondingTruco
+                  ? 'rounded-2xl px-2.5 pt-1.5 pb-1.5 bg-amber-950/25 ring-1 ring-amber-400/50'
+                  : ''
+              }`}
+            >
+              {isRespondingTruco ? (
+                <div className="text-[11px] font-bold text-amber-200">
+                  Suas cartas — avalie sua mão para responder
+                </div>
+              ) : isMyTurnToPlay && coverNextCard ? (
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-amber-300">
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>Modo Cobrir ativo — toque na carta para jogar virada</span>
+                </div>
+              ) : isMyTurnToPlay ? (
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-emerald-300">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>Sua vez de jogar — toque em uma carta</span>
+                </div>
+              ) : (
+                match.phase === 'playing' &&
+                activeTurnSeat && (
+                  <div className="text-[11px] font-medium text-stone-400">
+                    Aguardando {activeTurnSeat.name} jogar...
+                  </div>
+                )
+              )}
+
+              <div className="flex items-end justify-center gap-2.5 sm:gap-4">
+                {bottomSeat?.hand.map((card) => (
+                  <PlayingCard
+                    key={card.id}
+                    card={card}
+                    hiddenBlind={match.isMaoDeFerro}
+                    modality={match.rules.modality}
+                    vira={match.vira}
+                    cardBack={settings.cardBack}
+                    size="lg"
+                    disabled={!isMyTurnToPlay}
+                    hinted={showHintBox && smartHint?.recommendedCardId === card.id}
+                    coverPreview={isMyTurnToPlay && coverNextCard}
+                    onClick={
+                      isMyTurnToPlay
+                        ? () => {
+                            soundEngine.playCardSnap();
+                            onPlayCard(bottomSeatIndex, card.id, coverNextCard);
+                            setCoverNextCard(false);
+                            setShowHintBox(false);
+                          }
+                        : undefined
+                    }
+                  />
                 ))}
               </div>
             </div>
-          </div>
+          </>
         )}
-
-        {/* Secret Signals Popover (2v2) */}
-        {showSignals && (
-          <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-emerald-500/35 shadow-2xl">
-            <div className="text-[11px] text-stone-400 mb-2">
-              Sinal secreto para {partnerSeat?.name || 'parceiro'} (abuso pode ser descoberto!)
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {SECRET_SIGNALS.map((sig) => (
-                <button
-                  key={sig.id}
-                  type="button"
-                  onClick={() => handleSendSignal(sig.id)}
-                  className="min-h-[42px] px-2 py-1.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900 border border-emerald-500/30 text-xs font-semibold text-emerald-200"
-                >
-                  {sig.short}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Animated Table Reactions Popover */}
-        {showReactions && (
-          <div className="p-2.5 rounded-2xl bg-[#1a1d22] border border-amber-400/35 shadow-2xl">
-            <div className="text-[11px] text-stone-400 mb-2">
-              Reações animadas na mesa (desbloqueie mais na Loja!)
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {ANIMATED_REACTIONS.filter((rx) => unlockedReactions.includes(rx.id)).map((rx) => (
-                <button
-                  key={rx.id}
-                  type="button"
-                  onClick={() => {
-                    onSendReaction(bottomSeatIndex, {
-                      id: rx.id,
-                      emoji: rx.emoji,
-                      label: rx.label,
-                    });
-                    setShowReactions(false);
-                  }}
-                  className="min-h-[42px] px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-xs font-bold text-amber-200 flex items-center gap-1.5"
-                >
-                  <span className="text-base">{rx.emoji}</span>
-                  <span>{rx.label}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Player's Hand */}
-        <div className="flex items-end justify-center gap-2.5 sm:gap-4 pb-1">
-          {bottomSeat?.hand.map((card) => (
-            <PlayingCard
-              key={card.id}
-              card={card}
-              hiddenBlind={match.isMaoDeFerro}
-              modality={match.rules.modality}
-              vira={match.vira}
-              cardBack={settings.cardBack}
-              size="lg"
-              disabled={!isMyTurnToPlay}
-              hinted={showHintBox && smartHint?.recommendedCardId === card.id}
-              onClick={() => {
-                if (!isMyTurnToPlay) return;
-                soundEngine.playCardSnap();
-                onPlayCard(bottomSeatIndex, card.id, coverNextCard);
-                setCoverNextCard(false);
-                setShowHintBox(false);
-              }}
-            />
-          ))}
-        </div>
       </footer>
-
-      {/* Truco Response Bottom Overlay */}
-      {isRespondingTruco && match.pendingTruco && (
-        <div className="fixed inset-x-0 bottom-0 z-40 p-4 pb-safe bg-gradient-to-t from-black via-black/95 to-transparent">
-          <div className="max-w-md mx-auto rounded-2xl bg-[#181b20] border-2 border-amber-400 p-4 shadow-2xl">
-            <div className="text-center">
-              <div className="font-display text-2xl font-extrabold text-amber-400">
-                {getTrucoCallLabel(match.pendingTruco.proposedStake, match.rules.modality)}
-              </div>
-              <p className="text-xs text-stone-300 mt-1">
-                {match.seats[match.pendingTruco.callerSeat]?.name} está valendo{' '}
-                <strong className="text-white">{match.pendingTruco.proposedStake} tentos</strong>.
-              </p>
-            </div>
-            <div className="mt-4 grid grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playFold();
-                  onRespondTruco(bottomSeatIndex, 'fold');
-                }}
-                className="min-h-[48px] rounded-xl bg-rose-900/70 hover:bg-rose-800 border border-rose-500/40 text-rose-100 font-bold text-xs"
-              >
-                Correr
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.playAccept();
-                  onRespondTruco(bottomSeatIndex, 'accept');
-                }}
-                className="min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm"
-              >
-                Aceitar
-              </button>
-              {raiseValFromPending ? (
-                <button
-                  type="button"
-                  onClick={() => onRespondTruco(bottomSeatIndex, 'raise')}
-                  className="min-h-[48px] rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-extrabold text-xs"
-                >
-                  Pedir {raiseValFromPending}!
-                </button>
-              ) : (
-                <div className="min-h-[48px] rounded-xl bg-white/5 text-stone-500 flex items-center justify-center text-xs">
-                  Máximo
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Mão de 11 / Mão de 10 Decision Overlay (2v2 shows partner cards!) */}
       {isMaoEspecialForMe && (
@@ -1219,11 +1481,28 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
       {match.phase === 'match_over' && (
         <div className="fixed inset-0 z-40 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-md rounded-3xl bg-[#181b20] border border-white/15 p-6 shadow-2xl text-center">
-            <div className="text-4xl mb-2">{match.winnerTeam === myTeam ? '🏆' : '🃏'}</div>
+            <div className="text-4xl mb-2">
+              {isSpectator ? '👀' : match.winnerTeam === myTeam ? '🏆' : '🃏'}
+            </div>
             <h2 className="font-display text-2xl font-extrabold text-white">
-              {match.winnerTeam === myTeam ? 'Vitória na Mesa!' : 'Derrota desta vez'}
+              {isSpectator
+                ? `${match.winnerTeam === 0 ? leftTeamLabel : rightTeamLabel} venceu!`
+                : match.winnerTeam === myTeam
+                ? seriesOver && match.series
+                  ? 'Campeão da Queda!'
+                  : 'Vitória na Mesa!'
+                : seriesOver && match.series
+                ? 'Derrota na Queda'
+                : 'Derrota desta vez'}
             </h2>
-            {(isViewerCreator || isViewerPro) && (
+            {match.series && displaySeriesWins && (
+              <div className="mt-1.5 text-xs font-bold text-emerald-300">
+                Melhor de 3 (Queda {match.series.gameNumber}/3): {displaySeriesWins[0]} ×{' '}
+                {displaySeriesWins[1]}
+                {!seriesOver && ' · Disputa continua!'}
+              </div>
+            )}
+            {!isSpectator && (isViewerCreator || isViewerPro) && (
               <div className="mt-1.5 flex items-center justify-center gap-1.5 text-xs text-stone-300">
                 <span>{bottomSeat?.name}</span>
                 {isViewerCreator ? <CreatorBadge fullLabel /> : <ProBadge />}
@@ -1251,7 +1530,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
             </div>
 
             {/* Clean non-intrusive ad/promo strip for free players; zero ads for PRO */}
-            {!isViewerPro && onOpenProModal && (
+            {!isSpectator && !isViewerPro && onOpenProModal && (
               <button
                 type="button"
                 onClick={onOpenProModal}
@@ -1275,13 +1554,22 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
             )}
 
             <div className="mt-5 flex flex-col gap-2.5">
-              {match.mode !== 'pass_and_play' && (
+              {!isSpectator && match.mode !== 'pass_and_play' && (
                 <div className="text-xs text-amber-300 font-semibold">
                   +{match.winnerTeam === myTeam ? (match.isShutout ? 70 : 45) : 15} moedas ganhas na partida
                 </div>
               )}
 
-              {onAdvanceTournament && match.winnerTeam === myTeam ? (
+              {!isSpectator && match.series && !seriesOver && onNextSeriesGame ? (
+                <button
+                  type="button"
+                  onClick={onNextSeriesGame}
+                  className="min-h-[48px] w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 text-stone-950 font-display font-extrabold text-sm flex items-center justify-center gap-2"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Próximo Jogo da Queda ({match.series.gameNumber + 1}/3)</span>
+                </button>
+              ) : !isSpectator && onAdvanceTournament && match.winnerTeam === myTeam ? (
                 <button
                   type="button"
                   onClick={onAdvanceTournament}
@@ -1297,7 +1585,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                 >
                   Voltar à Chave do Torneio
                 </button>
-              ) : (
+              ) : !isSpectator ? (
                 <button
                   type="button"
                   onClick={onRematch}
@@ -1306,7 +1594,7 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                   <RotateCcw className="w-4 h-4" />
                   <span>Pedir Revanche</span>
                 </button>
-              )}
+              ) : null}
 
               <div className="grid grid-cols-2 gap-2">
                 <a
@@ -1366,7 +1654,19 @@ export const TrucoTable: React.FC<TrucoTableProps> = ({
                     className="p-3 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between gap-2"
                   >
                     <div>
-                      <div className="text-xs font-semibold text-stone-100">{h.summary}</div>
+                      <div className="text-xs font-semibold text-stone-100">
+                        {h.winningTeam === 'tie'
+                          ? `Mão #${h.handNumber}: Cangada total (0 pts)`
+                          : `Mão #${h.handNumber}: ${
+                              isPassAndPlay
+                                ? h.winningTeam === 0
+                                  ? leftTeamLabel
+                                  : rightTeamLabel
+                                : h.winningTeam === myTeam
+                                ? 'Nós'
+                                : 'Eles'
+                            } +${h.pointsAwarded}${h.folded ? ' (Correu)' : ''}`}
+                      </div>
                       <div className="text-[11px] text-stone-400 mt-0.5">
                         Vazas:{' '}
                         {h.tricks
